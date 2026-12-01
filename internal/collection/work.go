@@ -41,7 +41,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	}
 	synced := make(map[string]bool)
 	for _, run := range runs {
-		if s.sync != nil && !synced[run.Provider] {
+		if run.Kind != steamCatalogKind && s.sync != nil && !synced[run.Provider] {
 			// Registration sync persists failures and retains the last complete inventory.
 			_ = s.sync(ctx, run.Provider)
 			if err := ctx.Err(); err != nil {
@@ -94,11 +94,14 @@ func (s *Service) materialize(ctx context.Context, id uuid.UUID) error {
 		if !now.Before(run.WindowEnd) {
 			return q.FinishCollectionRun(ctx, id)
 		}
-		if err := q.FreezeCollectionSources(ctx, v2queries.FreezeCollectionSourcesParams{RunID: id, Provider: run.Provider, Kind: run.Kind}); err != nil {
-			return err
-		}
 		var scopes []Scope
 		if err := json.Unmarshal(run.Scopes, &scopes); err != nil {
+			return err
+		}
+		if run.Kind == steamCatalogKind {
+			return startCatalogRun(ctx, q, id, scopes)
+		}
+		if err := q.FreezeCollectionSources(ctx, v2queries.FreezeCollectionSourcesParams{RunID: id, Provider: run.Provider, Kind: run.Kind}); err != nil {
 			return err
 		}
 		var last string
@@ -166,6 +169,15 @@ func validLease(worker string, lease time.Duration) bool {
 
 // Claim selects one Run for the batch and leases only work matching the authorized egress regions.
 func (s *Service) Claim(ctx context.Context, worker string, egressRegions []string, limit int, lease time.Duration) ([]Work, error) {
+	return s.claim(ctx, worker, egressRegions, []string{}, limit, lease, nil)
+}
+
+// ClaimReserved grants one unit of Work and reserves its network allowance in the same transaction.
+func (s *Service) ClaimReserved(ctx context.Context, worker, region string, kinds []string, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
+	return s.claim(ctx, worker, []string{region}, kinds, 1, lease, reserve)
+}
+
+func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds []string, limit int, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
 	if !validLease(worker, lease) || limit < 1 || limit > maxBatch || len(egressRegions) > maxBatch {
 		return nil, ErrInvalid
 	}
@@ -177,8 +189,9 @@ func (s *Service) Claim(ctx context.Context, worker string, egressRegions []stri
 		}
 	}
 	work := make([]Work, 0, limit)
-	err := s.transaction(ctx, func(q *v2queries.Queries) error {
-		run, err := q.PickCollectionRun(ctx, regions)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		run, err := q.PickCollectionRun(ctx, v2queries.PickCollectionRunParams{EgressRegions: regions, Kinds: kinds})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -194,9 +207,14 @@ func (s *Service) Claim(ctx context.Context, worker string, egressRegions []stri
 		for _, row := range rows {
 			item := Work{LeaseToken: LeaseToken{ID: row.ID, LeaseID: leaseID, LeaseGeneration: row.LeaseGeneration}, RunID: run.ID,
 				Provider: run.Provider, Kind: run.Kind, CanonicalSourceKey: row.CanonicalSourceKey, WindowStart: run.WindowStart,
-				WindowEnd: run.WindowEnd, LeaseUntil: *row.LeaseUntil}
+				WindowEnd: run.WindowEnd, LeaseUntil: *row.LeaseUntil, Params: row.Params}
 			if err := json.Unmarshal(row.Scope, &item.Scope); err != nil {
 				return err
+			}
+			if reserve != nil {
+				if err := reserve(tx, item); err != nil {
+					return err
+				}
 			}
 			work = append(work, item)
 		}
@@ -234,4 +252,40 @@ func (s *Service) Renew(ctx context.Context, worker string, tokens []LeaseToken,
 		renewed++
 	}
 	return renewed, nil
+}
+
+// DeferWork releases work without recording a network attempt. A replay after
+// settlement may find the work already pending, expired, or leased again.
+func (s *Service) DeferWork(ctx context.Context, tx pgx.Tx, worker string, token LeaseToken) error {
+	_, err := s.q.WithTx(tx).CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{
+		ID: token.ID, LeaseID: token.LeaseID, LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration,
+		NextState: "pending", RetrySeconds: 1, Attempts: 0,
+	})
+	return err
+}
+
+// ReuseTLS completes a TLS unit with equivalent verified evidence already in
+// its own window. It does not create a new observation or network attempt.
+func (s *Service) ReuseTLS(ctx context.Context, tx pgx.Tx, worker, region, group string, work Work) (bool, error) {
+	if work.Kind != "web.tls" || group == "" {
+		return false, nil
+	}
+	condition, err := json.Marshal(map[string]string{"egress_region": strings.ToUpper(region)})
+	if err != nil {
+		return false, err
+	}
+	q := s.q.WithTx(tx)
+	current, err := q.EquivalentCurrentTLS(ctx, v2queries.EquivalentCurrentTLSParams{
+		SourceKey: work.CanonicalSourceKey, ConditionKey: string(condition), EgressGroup: group,
+		WindowStart: work.WindowStart, WindowEnd: work.WindowEnd,
+	})
+	if err != nil || !current {
+		return false, err
+	}
+	reason := "reused_current_tls"
+	count, err := q.CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{
+		ID: work.ID, LeaseID: work.LeaseID, LeaseOwner: worker, LeaseGeneration: work.LeaseGeneration,
+		NextState: "completed", Reason: &reason,
+	})
+	return count == 1, err
 }

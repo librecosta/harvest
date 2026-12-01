@@ -2,12 +2,50 @@ package collection
 
 import (
 	"encoding/json/jsontext"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/database/v2queries"
 )
+
+type assetFixture func(*http.Request) (*http.Response, error)
+
+func (f assetFixture) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWebAssetPartialWorkKeepsSuccessfulSection(t *testing.T) {
+	req := collectors.Request{Provider: "web", Kind: "web.assets", Key: "http://fixture.example.net"}
+	result, err := collectors.Collect(t.Context(), req, assetFixture(func(r *http.Request) (*http.Response, error) {
+		kind, body := "text/html", `<title>Fixture</title><link rel="icon" href="/icon.svg">`
+		switch r.URL.Path {
+		case "/":
+		case "/icon.svg":
+			kind, body = "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M0 0L16 16"/></svg>`
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Proto: "HTTP/1.1", Header: http.Header{"Content-Type": {kind}},
+			Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, reason := terminalOutcome(result)
+	if state != "partial" || reason == nil || *reason != "candidate_unavailable" {
+		t.Fatalf("classified successful icon and missing manifest as %s (%v)", state, reason)
+	}
+	effects, _, err := submission(req, result, "CN")
+	if err != nil || len(effects) != 1 || effects[0].Partial || !strings.Contains(string(effects[0].Data), "/icon.svg") {
+		t.Fatalf("partial Work did not retain the independently successful icon: %+v (%v)", effects, err)
+	}
+	state, reason = terminalOutcome(collectors.Result{State: "failed", Code: "source_missing"})
+	if state != "failed" || reason == nil || *reason != "source_missing" {
+		t.Fatalf("failed work was promoted to %s (%v)", state, reason)
+	}
+}
 
 func TestReceiptDigestUsesSemanticSections(t *testing.T) {
 	observed := parseTime(t, "2025-07-01T00:08:00Z")

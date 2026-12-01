@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"bytes"
+	json "encoding/json/v2"
 	"io"
 	"net/http"
 	"strings"
@@ -56,5 +58,44 @@ func TestSteamEventsPageQuarantine(t *testing.T) {
 	_, _, code = readSteamEventPage([]byte(`{"success":0,"events":[]}`), 730, "en")
 	if code != "steam_unavailable" {
 		t.Fatalf("failed source was confused with empty: %s", code)
+	}
+}
+
+func TestSteamEventRecordIdentityAndLongArticles(t *testing.T) {
+	raw := strings.Replace(eventsExample, "[b]Full[/b]", strings.Repeat("article text ", 3200), 1)
+	raw = strings.ReplaceAll(raw, "9007199254740995", "9007199254740993")
+	raw = strings.ReplaceAll(raw, "9007199254740996", "9007199254740994")
+	task := steamMediaTask("730", 1)
+	task.Offer = Offer{SteamEvents, 1, 1, "steam_events_v1"}
+	project := func(input, language string) []SteamEventRecord {
+		t.Helper()
+		task.Scope.Locale = language
+		page, verified, reason := readSteamEventPage([]byte(input), 730, language)
+		if !verified || reason != "" || len(page.Events) != 2 || page.Truncated {
+			t.Fatalf("lost one locale variant for the same article: %t %q (%d records)", verified, reason, len(page.Events))
+		}
+		wire, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, _, err = normalizeSteamEvents(task, steamScope(task, "events"), "present", wire)
+		if err != nil {
+			t.Fatalf("rejected a valid long article: %v", err)
+		}
+		records, err := SteamEventRecords("730", wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return records
+	}
+	first := project(raw, "en")
+	later := project(strings.Replace(raw, "commentcount\":0", "commentcount\":7", 1), "zh-cn")
+	if first[0].AnnouncementGID != first[1].AnnouncementGID || first[0].Language != "0" || first[1].Language != "6" ||
+		!bytes.Equal(first[0].Article, later[0].Article) || !strings.Contains(string(later[0].Article), strings.Repeat("article text ", 2000)) {
+		t.Fatal("requested locale or interaction changed the stable article content")
+	}
+	if later[0].Interactions.Comments == nil || *later[0].Interactions.Comments != 7 ||
+		bytes.Contains(later[0].Article, []byte("comment_count")) || bytes.Contains(later[0].Article, []byte("language_state")) {
+		t.Fatal("interaction or request attribution leaked into article content")
 	}
 }

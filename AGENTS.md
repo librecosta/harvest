@@ -1,26 +1,35 @@
 # Harvest
 
-Work on `develop`. Harvest is an independent, single-module Go data
-acquisition engine. Start with the [architecture map](.agents/architecture.md)
-and the accepted [A1 baseline](docs/harvest-a1-architecture-engineering-baseline.md) for V1.
-For the V2 reconstruction, start with the [V2 architecture contract](docs/harvest-v2-architecture.md)
-and the [V2 development entry point](docs/harvest-v2-development.md). Keep V2 development on its own database.
-The V1 execution and permit rules below apply to the legacy runtime.
-The design contracts remain in `docs/` and the runtime database rules are in
-[contracts/database.md](contracts/database.md).
+Harvest is a standalone Go acquisition service. The Center owns inventories,
+plans, leases, budget allocations and product results. Workers acquire sources
+through scoped egress and report to the Center over HTTP.
 
-- Keep GoFurry business models, dependencies, repositories and databases outside Harvest.
-- Use one explicit YAML configuration. Keep credentials out of logs, CLI arguments, fixtures derived from real environments and commits.
-- Keep Fiber route registration and handlers separate. Give the runtime one shutdown owner and test failed startup and clean shutdown.
-- Apply reviewed migrations only with the explicit CLI. Use native Go `uuid.NewV7()` for application entity IDs when introducing entities.
-- For migration or GoFurry Management, Admin or Harvest integration changes, record isolated test results, actual development database migration status, and native Windows Server/Worker verification separately. Reuse the existing Task commands and private YAML. Verify the target and a restorable backup before applying a development migration. Startup never applies migrations.
-- Preserve Job-first fencing and the separate worker authentication scope. Register synthetic executors only in the integration test binary.
-- Route Provider HTTP through the scoped Worker client. Authorize routes and debit shared permits centrally. Keep proxy credentials in Worker YAML.
-- Run native `task check` before committing. For destructive verification, use an explicitly isolated test database.
+Work only on `develop` and keep changes within this repository. Start with the
+[architecture map](.agents/architecture.md), [development instructions](docs/harvest-v2-development.md)
+and [database contract](contracts/database.md). The [V2 architecture](docs/harvest-v2-architecture.md)
+records the business and protocol decisions.
 
-## Native-First Development
+- Keep GoFurry, Admin and other product dependencies and databases outside
+  Harvest. Products integrate through registered inventory and result APIs.
+- Read one explicit private YAML per process. Preserve independent operator,
+  product and Worker credentials and bind each source credential to its
+  approved origin. Keep secrets out of logs, CLI arguments and commits.
+- Declare Fiber routes in the Center. Keep Worker claims fenced by lease and
+  generation, record accepted results and receipts atomically, and route
+  Provider calls through the scoped Worker client.
+- Use PostgreSQL 18, Goose migrations, sqlc queries and standard-library UUIDv7
+  for new entity identities. Startup checks the schema. Apply schema changes
+  explicitly after verifying the configured database and migration scope.
+- Use native Windows Go and Task for development and run `task check` before
+  committing. Use disposable test databases for destructive fixtures. The
+  authorized Harvest development database is the existing `harvest_dev`.
+- Report isolated tests, actual development schema status and real native
+  Center/Worker checks separately. Identify pending acceptance for the changed
+  behavior.
 
-- Use native Windows Go/Node and existing explicit private YAML with the configured development infrastructure. Keep ordinary development commands and unit tests native.
-- Codex must never invoke Docker, Docker Compose, Podman, Testcontainers or tasks that invoke them on its own. Containers are reserved for an explicitly authorized deployment, production build or container acceptance task. Container fixtures may never substitute for native development integration.
-- Apply migrations explicitly after checking the database target and backup. Startup never migrates. Keep fixture resets, destructive tests and batch rebuilds away from persistent development data.
-- Report native tests, actual development database status and real local HTTP verification separately. Identify any checks that could not run.
+After each user-requested implementation task, Codex runs the required tests,
+applies necessary migrations to the real development database, verifies the
+running service, commits the changes and pushes `origin/develop`. Use the
+existing local configuration and authorized development environment. A
+concrete access failure calls for a specific blocker report. Codex handles
+routine delivery operations directly.

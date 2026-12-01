@@ -10,6 +10,10 @@ import (
 func TestPrivateComposeDatabaseTransport(t *testing.T) {
 	const fixture = `http:
   listen: 0.0.0.0:8080
+auth:
+  operators:
+    - name: fixture
+      token: local-center-fixture-token-0123456789
 database:
   host: librecosta-postgres
   port: 5432
@@ -20,12 +24,12 @@ database:
   max_connections: 4
 `
 	file := filepath.Join(t.TempDir(), "server.yaml")
-	load := func(raw string) (Config, error) {
+	load := func(raw string) (V2Center, error) {
 		t.Helper()
 		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return Load(file)
+		return LoadV2Center(file)
 	}
 	for _, mode := range []string{"disable", "verify-full"} {
 		cfg, err := load(strings.Replace(fixture, "MODE", mode, 1))

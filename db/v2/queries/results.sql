@@ -20,16 +20,21 @@ VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;
 SELECT content_hash, observed_at, position FROM harvest_v2.current_results
 WHERE provider = $1 AND source_key = $2 AND section = $3 AND condition_key = $4;
 
+-- name: GetCurrentResultData :one
+SELECT c.data FROM harvest_v2.current_results r
+JOIN harvest_v2.result_contents c USING (provider, content_hash)
+WHERE r.provider = $1 AND r.source_key = $2 AND r.section = $3 AND r.condition_key = $4;
+
 -- name: SaveCurrentResult :exec
 INSERT INTO harvest_v2.current_results
-(provider, source_key, section, condition_key, content_hash, observed_at, received_at, egress_region, position)
-VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), $7, $8)
+(provider, source_key, section, condition_key, content_hash, observed_at, received_at, egress_region, position, egress_group)
+VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), $7, $8, $9)
 ON CONFLICT (provider, source_key, section, condition_key) DO UPDATE SET
     content_hash = EXCLUDED.content_hash,
     observed_at = EXCLUDED.observed_at,
     received_at = EXCLUDED.received_at,
     egress_region = EXCLUDED.egress_region,
-    position = EXCLUDED.position;
+    position = EXCLUDED.position, egress_group = EXCLUDED.egress_group;
 
 -- name: AppendResult :exec
 INSERT INTO harvest_v2.result_buffer
@@ -107,9 +112,18 @@ SELECT id FROM harvest_v2.product_sources
 WHERE product_key = $1 AND region = $2 AND provider = $3 AND revoked_at IS NULL;
 
 -- name: GetResultRetention :one
-SELECT revision, buffer_days FROM harvest_v2.result_retention WHERE singleton;
+SELECT revision, buffer_days, run_days, work_days, orphan_days FROM harvest_v2.result_retention WHERE singleton;
 
 -- name: SaveResultRetention :one
-UPDATE harvest_v2.result_retention SET revision = revision + 1, buffer_days = sqlc.arg(buffer_days)
+UPDATE harvest_v2.result_retention SET revision = revision + 1, buffer_days = sqlc.arg(buffer_days), run_days = sqlc.arg(run_days), work_days = sqlc.arg(work_days), orphan_days = sqlc.arg(orphan_days)
 WHERE singleton AND revision = sqlc.arg(revision)
-RETURNING revision, buffer_days;
+RETURNING revision, buffer_days, run_days, work_days, orphan_days;
+
+-- name: EquivalentCurrentTLS :one
+SELECT EXISTS (
+    SELECT FROM harvest_v2.current_results r
+    WHERE r.provider = 'web' AND r.source_key = sqlc.arg(source_key) AND r.section = 'tls'
+      AND r.condition_key = sqlc.arg(condition_key) AND r.egress_group = sqlc.arg(egress_group)
+      AND r.observed_at >= sqlc.arg(window_start)::timestamptz
+      AND r.observed_at < sqlc.arg(window_end)::timestamptz
+);

@@ -60,7 +60,8 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 	}
 	started := time.Now()
 	res, err := client.Do(r)
-	elapsed := time.Since(started).Milliseconds()
+	observed := time.Now()
+	elapsed := observed.Sub(started).Milliseconds()
 	if err != nil {
 		return webResult(scopes, webNetworkCode(err))
 	}
@@ -100,11 +101,27 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 		(kind == "text/html" || kind == "application/xhtml+xml") {
 		page = parseHTTPPage(scopes[1], res, body, value.Truncated, signals)
 	}
-	segments := []Segment{webSegment(scopes[0], "present", "", value), page}
-	if len(scopes) > 2 {
-		segments = append(segments, tlsSegment(task, scopes[2], res))
+	httpObservation := webSegment(scopes[0], "present", "", value)
+	httpObservation.ObservedAt = observed.UTC()
+	segments := []Segment{httpObservation, page}
+	if scope, ok := WebHTTPTLSScope(task); ok && matchedHTTPSResponse(task, res) {
+		tlsObservation := tlsSegment(task, scope, res)
+		if tlsObservation.State == "present" {
+			tlsObservation.ObservedAt = httpObservation.ObservedAt
+			segments = append(segments, tlsObservation)
+		}
 	}
-	return webResult(scopes, code, segments...)
+	result := webResult(scopes, code, segments[:2]...)
+	result.Segments = segments
+	return result
+}
+
+func matchedHTTPSResponse(task Task, res *http.Response) bool {
+	if res.Request == nil || res.Request.URL == nil {
+		return false
+	}
+	u := res.Request.URL
+	return u.Scheme == "https" && u.User == nil && u.Opaque == "" && strings.EqualFold(u.Scheme+"://"+u.Host, task.ExternalKey)
 }
 
 func parseHTTPPage(scope SegmentScope, res *http.Response, body []byte, truncated bool, signals webSignals) Segment {
@@ -219,7 +236,7 @@ func normalizeHTTP(task Task, state string, value jsontext.Value) (jsontext.Valu
 		(v.BodyState == "not_read" && v.BodyBytes == 0 && v.BodySHA256 == "" ||
 			(v.BodyState == "complete" || v.BodyState == "incomplete") && webDigest(v.BodySHA256)) &&
 		v.Truncated == (v.BodyState == "incomplete") &&
-		(v.Protocol == "HTTP/1.0" || v.Protocol == "HTTP/1.1") &&
+		(v.Protocol == "HTTP/1.0" || v.Protocol == "HTTP/1.1" || v.Protocol == "HTTP/2.0") &&
 		len(v.ContentType) <= 128 && validText(v.ContentType, 129) && validVantage(v.EgressKind) &&
 		(v.EgressRegion == "" || v.EgressRegion == task.Scope.EgressRegion) &&
 		v.Ruleset == webRuleset && validTechnology(v.Technology)
@@ -237,5 +254,9 @@ func normalizeHTTP(task Task, state string, value jsontext.Value) (jsontext.Valu
 			(r.Followed && i < egress.MaxWebRedirects && strings.HasPrefix(r.To, task.ExternalKey+"/") ||
 				!r.Followed && i == len(v.Redirects)-1)
 	}
-	return webData(valid, v, v.httpFacts)
+	semantic := struct {
+		httpFacts
+		Protocol string `json:"connection_protocol"`
+	}{v.httpFacts, v.Protocol}
+	return webData(valid, v, semantic)
 }

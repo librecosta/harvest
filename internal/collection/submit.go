@@ -38,6 +38,11 @@ func receiptModel(row v2queries.HarvestV2WorkReceipt) Receipt {
 // Submit fences the write and commits validated sections, Work progress and its receipt together.
 // The caller supplies the effective egress region from its authenticated node assignment.
 func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, token LeaseToken, input collectors.Result) (Receipt, error) {
+	return s.SubmitReserved(ctx, worker, trustedRegion, "", token, input, nil)
+}
+
+// SubmitReserved settles network accounting inside the work and result commit.
+func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input collectors.Result, settle func(pgx.Tx) error) (Receipt, error) {
 	region := strings.ToUpper(trustedRegion)
 	if worker == "" || len(worker) > 128 || !validRegion(region) || !strings.EqualFold(input.EgressRegion, region) ||
 		token.ID == uuid.Nil() || token.LeaseID == uuid.Nil() || token.LeaseGeneration < 1 {
@@ -47,6 +52,13 @@ func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, toke
 	var receipt Receipt
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		// Catalog commits can enqueue another page. Use the Run-before-Work
+		// lock order shared by claims and maintenance.
+		if len(input.Sections) == 1 && input.Sections[0].Kind == "catalog" {
+			if err := q.LockSteamCatalogRunForWork(ctx, token.ID); err != nil {
+				return err
+			}
+		}
 		row, err := q.LockWorkReceiptFence(ctx, token.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrLeaseConflict
@@ -74,6 +86,14 @@ func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, toke
 			return ErrLeaseConflict
 		}
 		request := collectors.Request{Provider: row.Provider, Kind: row.Kind, Key: row.CanonicalSourceKey, Scope: collectors.Scope(scope)}
+		var catalogRun uuid.UUID
+		if row.Kind == steamCatalogKind {
+			workInput, err := q.GetSteamCatalogWorkInput(ctx, token.ID)
+			if err != nil {
+				return err
+			}
+			catalogRun, request.Params = workInput.RunID, workInput.Params
+		}
 		validated, err := collectors.Normalize(request, input)
 		if err != nil {
 			if replay {
@@ -96,15 +116,25 @@ func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, toke
 				return ErrLeaseConflict
 			}
 			receipt = receiptModel(previous)
+			if settle != nil {
+				return settle(tx)
+			}
 			return nil
 		}
-		workState := "completed"
-		var reason *string
-		if validated.State != "succeeded" {
-			workState, reason = "failed", &validated.Code
-		}
-		if err := results.Record(ctx, tx, row.Provider, effects); err != nil {
-			return err
+		workState, reason := terminalOutcome(validated)
+		if row.Kind == steamCatalogKind {
+			if workState == "completed" {
+				if err := recordCatalogPage(ctx, q, catalogRun, scope, request.Params, validated.Sections[0]); err != nil {
+					return err
+				}
+			}
+		} else {
+			for i := range effects {
+				effects[i].EgressGroup = trustedGroup
+			}
+			if err := results.Record(ctx, tx, row.Provider, effects); err != nil {
+				return err
+			}
 		}
 		count, err := q.CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{ID: token.ID, LeaseID: token.LeaseID,
 			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, NextState: workState, Reason: reason, Attempts: 1})
@@ -116,13 +146,30 @@ func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, toke
 		}
 		created, err := q.SaveWorkReceipt(ctx, v2queries.SaveWorkReceiptParams{WorkID: token.ID, LeaseID: token.LeaseID,
 			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, Digest: digest[:], WorkState: workState, ResultState: validated.State})
+		if err != nil {
+			return err
+		}
 		receipt = receiptModel(created)
-		return err
+		if settle != nil {
+			return settle(tx)
+		}
+		return nil
 	})
 	if err != nil {
 		return Receipt{}, err
 	}
 	return receipt, nil
+}
+
+func terminalOutcome(result collectors.Result) (state string, reason *string) {
+	switch result.State {
+	case "succeeded":
+		return "completed", nil
+	case "partial":
+		return "partial", &result.Code
+	default:
+		return "failed", &result.Code
+	}
 }
 
 func validObservations(row v2queries.LockWorkReceiptFenceRow, result collectors.Result) bool {
@@ -197,7 +244,7 @@ func resultCondition(req collectors.Request, section collectors.Section, region 
 	dimensions := make(map[string]string, len(section.Dimensions)+4)
 	maps.Copy(dimensions, section.Dimensions)
 	for key, value := range map[string]string{"language": req.Scope.Language, "market": req.Scope.Market, "resolver": req.Scope.Resolver} {
-		if value != "" {
+		if value != "" && (section.Kind != "tls" || key != "language") {
 			dimensions[key] = value
 		}
 	}

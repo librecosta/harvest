@@ -128,7 +128,7 @@ type steamEvent struct {
 	OriginalURL     string   `json:"original_url,omitempty"`
 	URL             string   `json:"url"`
 	Language        *int     `json:"language,omitzero"`
-	LanguageState   string   `json:"language_state"`
+	LanguageState   string   `json:"language_state,omitempty"`
 	Published       *bool    `json:"published,omitzero"`
 	Hidden          bool     `json:"hidden"`
 	Tags            []string `json:"tags"`
@@ -154,6 +154,56 @@ type steamEventPage struct {
 	Events          []steamEvent            `json:"events"`
 	Diagnostics     []steamEventsDiagnostic `json:"diagnostics,omitempty"`
 	Truncated       bool                    `json:"truncated"`
+}
+
+// SteamEventInteractions contains only currently observed interaction facts.
+// A missing counter has no authority to erase a previously observed value.
+type SteamEventInteractions struct {
+	Comments  *int `json:"comment_count,omitzero"`
+	VotesUp   *int `json:"vote_up_count,omitzero"`
+	VotesDown *int `json:"vote_down_count,omitzero"`
+}
+
+type SteamEventRecord struct {
+	AnnouncementGID string
+	Language        string
+	Article         jsontext.Value
+	Interactions    SteamEventInteractions
+}
+
+// SteamEventRecords projects the validated V2 page to independently changing
+// article bodies and counters. Requested locale is diagnostic; a fallback
+// response and a direct response for the same language use the same identity.
+func SteamEventRecords(app string, raw jsontext.Value) ([]SteamEventRecord, error) {
+	page, err := ObservationObject[steamEventPage](raw)
+	if err != nil || len(raw) > steamEventsDataBytes || strconv.FormatUint(uint64(page.AppID), 10) != app ||
+		len(page.Events) > steamEventsCount+1 {
+		return nil, errors.New("invalid Store Events page")
+	}
+	records := make([]SteamEventRecord, 0, len(page.Events))
+	for _, item := range page.Events {
+		record := SteamEventRecord{AnnouncementGID: item.AnnouncementGID, Language: steamEventLanguage(item.Language),
+			Interactions: SteamEventInteractions{item.Comments, item.VotesUp, item.VotesDown}}
+		item.LanguageState, item.Comments, item.VotesUp, item.VotesDown = "", nil, nil, nil
+		item.Tags = sortedUnique(slices.Clone(item.Tags))
+		record.Article, err = json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func steamEventLanguage(language *int) string {
+	if language == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*language)
+}
+
+func steamEventKey(item steamEvent) string {
+	return item.AnnouncementGID + "/" + steamEventLanguage(item.Language)
 }
 
 func steamEventID(s string) bool {
@@ -201,7 +251,8 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 			verified = false
 			code = "identity_invalid"
 		}
-		if code == "" && seen[gid] {
+		key := steamEventKey(item)
+		if code == "" && seen[key] {
 			code = "duplicate_event"
 		}
 		if code == "" {
@@ -210,11 +261,12 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 				code = "event_budget"
 			} else {
 				page.Events = append(page.Events, item)
-				seen[gid] = true
 				wire, err = json.Marshal(page)
 				if err != nil || len(wire) > steamEventsDataBytes-4096 {
 					page.Events = page.Events[:len(page.Events)-1]
 					code = "page_budget"
+				} else {
+					seen[key] = true
 				}
 			}
 		}
@@ -322,7 +374,7 @@ func acquireSteamEvents(ctx context.Context, t Task, network egress.Client) Resu
 }
 
 func normalizeSteamEvents(t Task, scope SegmentScope, state string, raw jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	page, err := Object[steamEventPage](raw)
+	page, err := ObservationObject[steamEventPage](raw)
 	if err != nil || len(raw) > steamEventsDataBytes || page.AppID != steamAppID(t) || page.RequestedLocale != scope.Locale ||
 		len(page.Events) > steamEventsCount+1 || len(page.Diagnostics) > steamEventsCount+2 ||
 		(state == "confirmed_empty") != (len(page.Events) == 0 && len(page.Diagnostics) == 0) {
@@ -330,12 +382,18 @@ func normalizeSteamEvents(t Task, scope SegmentScope, state string, raw jsontext
 	}
 	seen := make(map[string]bool)
 	for _, item := range page.Events {
-		if !steamEventID(item.EventGID) || !steamEventID(item.AnnouncementGID) || seen[item.EventGID] ||
+		key := steamEventKey(item)
+		if !steamEventID(item.EventGID) || !steamEventID(item.AnnouncementGID) || seen[key] ||
 			len(item.Body) == 0 || len(item.Body) > steamEventsBodyBytes ||
 			item.URL != steamStore+"/news/app/"+t.ExternalKey+"/view/"+item.AnnouncementGID {
 			return nil, nil, errors.New("invalid Store Events article")
 		}
-		seen[item.EventGID] = true
+		for _, count := range []*int{item.Language, item.Comments, item.VotesUp, item.VotesDown} {
+			if count != nil && (*count < 0 || *count > 2147483647) {
+				return nil, nil, errors.New("invalid Store Events number")
+			}
+		}
+		seen[key] = true
 	}
 	data, err := json.Marshal(page)
 	return data, data, err

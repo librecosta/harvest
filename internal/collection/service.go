@@ -38,7 +38,8 @@ func planModel(row v2queries.HarvestV2CollectionPlan) (Plan, error) {
 func runModel(row v2queries.HarvestV2CollectionRun) (Run, error) {
 	r := Run{ID: row.ID, PlanID: row.PlanID, Provider: row.Provider, Kind: row.Kind, PlanRevision: row.PlanRevision,
 		SlotAt: row.SlotAt, WindowStart: row.WindowStart, WindowEnd: row.WindowEnd, State: row.State, Result: row.Result,
-		SourceCount: row.SourceCount, WorkCount: row.WorkCount, CompletedCount: row.CompletedCount, FailedCount: row.FailedCount,
+		SourceCount: row.SourceCount, WorkCount: row.WorkCount, CompletedCount: row.CompletedCount, PartialCount: row.PartialCount,
+		FailedCount:  row.FailedCount,
 		ExpiredCount: row.ExpiredCount, CancelledCount: row.CancelledCount, CreatedAt: row.CreatedAt,
 		PreparedAt: row.PreparedAt, FinishedAt: row.FinishedAt}
 	return r, json.Unmarshal(row.Scopes, &r.Scopes)
@@ -157,7 +158,7 @@ func (s *Service) withProgress(ctx context.Context, row v2queries.HarvestV2Colle
 	if err != nil {
 		return Run{}, err
 	}
-	run.CompletedCount, run.FailedCount = progress.Completed, progress.Failed
+	run.CompletedCount, run.PartialCount, run.FailedCount = progress.Completed, progress.Partial, progress.Failed
 	run.ExpiredCount, run.CancelledCount = progress.Expired, progress.Cancelled
 	return run, nil
 }
@@ -194,7 +195,7 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 		if err != nil {
 			return err
 		}
-		start, end := now, schedule.next(now)
+		start, end := now, schedule.manualEnd(now)
 		var slot *time.Time
 		if plan.Kind == "steam.players" {
 			start = now.UTC().Truncate(time.Hour)
@@ -203,14 +204,6 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 			run, err = q.CollectionRunAtSlot(ctx, v2queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: slot})
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
-			}
-		} else {
-			period := 25 * time.Hour
-			if schedule.Type == FixedInterval {
-				period = time.Duration(schedule.IntervalSeconds) * time.Second
-			}
-			if bound := now.Add(period); end.After(bound) {
-				end = bound
 			}
 		}
 		run, err = createRun(ctx, q, plan, slot, start, end)

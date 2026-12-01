@@ -43,13 +43,14 @@ SELECT * FROM harvest_v2.collection_runs WHERE plan_id = $1 ORDER BY created_at 
 
 -- name: CollectionRunProgress :one
 SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
+    count(*) FILTER (WHERE state = 'partial') AS partial,
     count(*) FILTER (WHERE state = 'failed') AS failed,
     count(*) FILTER (WHERE state = 'expired') AS expired,
     count(*) FILTER (WHERE state = 'cancelled') AS cancelled
 FROM harvest_v2.run_items WHERE run_id = $1;
 
 -- name: PreparingCollectionRuns :many
-SELECT id, provider FROM harvest_v2.collection_runs
+SELECT id, provider, kind FROM harvest_v2.collection_runs
 WHERE state = 'preparing' AND window_end > clock_timestamp()
 ORDER BY window_end, id LIMIT 32;
 
@@ -100,34 +101,40 @@ WHERE i.run_id = $1 AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_
 UPDATE harvest_v2.run_items AS i SET state = 'cancelled', reason = 'source_revoked', finished_at = clock_timestamp()
 WHERE (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp())) AND NOT EXISTS (
     SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-    WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL);
+    WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM harvest_v2.collection_runs r WHERE r.id = i.run_id AND r.kind = 'steam.catalog');
 
 -- name: FinishCollectionRun :exec
 WITH tally AS (
     SELECT count(*) FILTER (WHERE state IN ('pending', 'leased')) AS active,
         count(*) FILTER (WHERE state = 'completed') AS completed,
+        count(*) FILTER (WHERE state = 'partial') AS partial,
         count(*) FILTER (WHERE state = 'failed') AS failed,
         count(*) FILTER (WHERE state = 'expired') AS expired,
         count(*) FILTER (WHERE state = 'cancelled') AS cancelled
     FROM harvest_v2.run_items WHERE run_id = sqlc.arg(run_id)::uuid
 )
 UPDATE harvest_v2.collection_runs r SET state = 'finished', finished_at = clock_timestamp(),
-    completed_count = tally.completed, failed_count = tally.failed, expired_count = tally.expired, cancelled_count = tally.cancelled,
+    completed_count = tally.completed, partial_count = tally.partial, failed_count = tally.failed,
+    expired_count = tally.expired, cancelled_count = tally.cancelled,
     result = CASE WHEN r.state = 'preparing' THEN 'failed'
+                  WHEN r.catalog_continues THEN 'partial'
                   WHEN tally.completed = r.work_count THEN 'completed'
-                  WHEN tally.completed > 0 THEN 'partial'
+                  WHEN tally.completed + tally.partial > 0 THEN 'partial'
                   WHEN tally.cancelled = r.work_count THEN 'cancelled'
                   ELSE 'failed' END
 FROM tally WHERE r.id = sqlc.arg(run_id)::uuid AND r.state <> 'finished' AND tally.active = 0;
 
 -- name: PickCollectionRun :one
 SELECT r.id, r.provider, r.kind, r.window_start, r.window_end FROM harvest_v2.collection_runs r
-WHERE r.state = 'running' AND r.window_end > clock_timestamp() AND EXISTS (
+WHERE r.state = 'running' AND r.window_end > clock_timestamp()
+    AND ((cardinality(sqlc.arg(kinds)::text[]) = 0 AND r.kind <> 'steam.catalog') OR r.kind = ANY(sqlc.arg(kinds)::text[]))
+    AND EXISTS (
     SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
-        AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
+        AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
+            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)))
 ORDER BY least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED;
 
@@ -138,8 +145,8 @@ WITH candidates AS (
         AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
-        AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
+        AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
+            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
     ORDER BY i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT sqlc.arg(take)::integer FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = sqlc.arg(lease_id)::uuid, lease_owner = sqlc.arg(lease_owner)::text,
@@ -159,8 +166,8 @@ FROM harvest_v2.collection_runs r WHERE i.run_id = r.id AND i.id = sqlc.arg(id):
     AND r.state = 'running' AND r.window_end > clock_timestamp()
     AND i.lease_id = sqlc.arg(lease_id)::uuid AND i.lease_owner = sqlc.arg(lease_owner)::text
     AND i.lease_generation = sqlc.arg(lease_generation)::bigint AND i.lease_until > clock_timestamp()
-    AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-        WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
+    AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
+        WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
 RETURNING i.lease_until;
 
 -- name: LockCollectionWork :one

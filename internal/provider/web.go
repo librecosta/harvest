@@ -81,11 +81,13 @@ func webScope(t Task, kind string) SegmentScope {
 }
 
 func httpScopes(t Task) []SegmentScope {
-	scopes := []SegmentScope{webScope(t, "http"), webScope(t, "html")}
-	if strings.HasPrefix(t.ExternalKey, "https://") {
-		scopes = append(scopes, webScope(t, "tls"))
-	}
-	return scopes
+	return []SegmentScope{webScope(t, "http"), webScope(t, "html")}
+}
+
+// WebHTTPTLSScope is additional evidence from a verified HTTPS response.
+// A normal HTTP result has no obligation to include it.
+func WebHTTPTLSScope(t Task) (SegmentScope, bool) {
+	return webScope(t, "tls"), strings.HasPrefix(t.ExternalKey, "https://")
 }
 
 func webSegment(scope SegmentScope, state, evidence string, data any) Segment {

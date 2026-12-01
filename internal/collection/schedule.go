@@ -121,6 +121,21 @@ func (s schedule) next(after time.Time) time.Time {
 	}
 }
 
+func (s schedule) manualEnd(now time.Time) time.Time {
+	if s.Type == FixedInterval {
+		if now.Before(s.Anchor) {
+			// Before the first slot, give the manual Run its own full interval.
+			return now.Add(time.Duration(s.IntervalSeconds) * time.Second)
+		}
+		return s.next(now)
+	}
+	next, bound := s.next(now), now.Add(25*time.Hour)
+	if next.After(bound) {
+		return bound
+	}
+	return next
+}
+
 func calendarDate(t time.Time) time.Time {
 	year, month, day := t.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)

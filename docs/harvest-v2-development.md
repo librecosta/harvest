@@ -1,36 +1,100 @@
 # Harvest V2 development
 
-The V2 implementation starts with a separate Center and PostgreSQL database. See [the architecture contract](harvest-v2-architecture.md) for the intended cutover and [AGENTS.md](../AGENTS.md) for repository verification.
+Use Windows Go 1.27.3 or newer, Task 3 and PostgreSQL 18. Copy the Center
+and Worker examples to the ignored `config.yaml` and `config.worker.yaml`.
+Fill in the settings and service credentials for the development environment
+in those files. Center and Worker load their respective explicit YAML.
 
-## Start the Center
+## Rebuild the approved development schema
 
-Provision an empty, dedicated PostgreSQL 18 database. Copy `config.v2.example.yaml` to the ignored `config.v2.yaml` and enter the new database credentials and a generated operator credential. Leave the V1 database and runtime configuration in place.
+The one-time rebuild uses the existing `harvest_dev` database from the
+private Center configuration. Identify the database and its owner before
+maintenance. Stop the Center, Workers and old Consumers. Keep a local copy
+of the original configuration and verify the archive listing if taking a
+backup.
 
-```powershell
+Remove the old Harvest-owned schema and its legacy Goose metadata only
+within the approved development target. Check the resulting target before
+applying V2 migrations. Keep the development database and connection
+settings as provisioned. The migrations create `harvest_v2` and its Goose
+ledger. Fresh disposable databases can run the same V2 migrations directly.
+
+~~~powershell
 task build
-./bin/harvest.exe v2 migrate status --config ./config.v2.yaml
-./bin/harvest.exe v2 migrate up --config ./config.v2.yaml
-./bin/harvest.exe v2 serve --config ./config.v2.yaml
-```
+./bin/harvest.exe migrate status --config ./config.yaml
+./bin/harvest.exe migrate up --config ./config.yaml
+./bin/harvest.exe migrate status --config ./config.yaml
+~~~
 
-Startup checks the Schema and does not run migrations. `GET /readyz` returns 204 when the Center can use the database. The Center accepts authenticated requests on the configured private listener. Use the private network or TLS ingress for cross-host access.
+## Run Center and Worker
 
-## Exercise the current endpoints
+~~~powershell
+./bin/harvest.exe serve --config ./config.yaml
+./bin/harvest.exe worker --config ./config.worker.yaml
+~~~
 
-- Use an `auth.operators` Bearer credential to manage `/internal/v2/management/product-sources` and `/internal/v2/management/plans`. Plan and registration edits carry the current revision. List a plan's Runs at `GET /internal/v2/management/plans/{id}/runs`.
-- Register source endpoints with a configured `credential_ref` from `auth.source_credentials`. Each credential has a private `origin` (scheme, host and optional port); Center uses it only for endpoints on that origin. Use `POST /internal/v2/management/product-sources/sync/{provider}` for an explicit full fetch. The current source contract accepts one JSON document containing all `app_ids` or `urls`. Response size and member count are bounded. A failed fetch retains the last valid inventory.
-- Use `POST /internal/v2/management/plans/{id}/run` for a full manual Run. The Center synchronizes its Provider, freezes the deduplicated source set and prepares the Work for the configured scopes.
-- Set a product credential name to `<product_key>/<region>` under `auth.products`. Request `GET /internal/v2/results/{provider}/snapshot`, following `next_page` with the `page` query parameter. After the snapshot, poll `GET /internal/v2/results/{provider}?after=<cursor>`. Persist the returned cursor with the product changes. A 410 response requests a fresh snapshot.
-- Manage buffer retention with `GET` and `PUT /internal/v2/management/result-retention`. The update takes the current revision and `buffer_days`. Center removes expired results in bounded batches, preserving current values.
+Run these commands in separate terminals. The examples use loopback ports
+18080 for Center and 18083 for Worker. Startup checks the schema. Both
+processes expose `/livez` and `/readyz`. A Worker becomes ready on its first
+authenticated heartbeat. Stop foreground development processes with Ctrl+C.
+
+## Exercise the service boundaries
+
+- An operator Bearer credential grants access to
+  `/internal/v2/management`. Product sources, plans and retention revisions
+  prevent overwriting concurrent changes.
+- Check `GET /internal/v2/management/network` before starting a Run. Use the
+  `PUT` operations under `/network/workers`, `/network/nodes` and
+  `/network/policies` to enable the Worker name, its local egress path and
+  the applicable request classes. Use `/network/accounts` for documented
+  shared upstream limits. Use revision zero to create entries and the current
+  revision for edits.
+- Register each product and Provider with `POST /internal/v2/management/product-sources`.
+  The credential reference must have an approved origin in the Center YAML.
+  `POST /internal/v2/management/product-sources/sync/{provider}` fetches the complete
+  Steam AppID or Web Origin list. Failed fetches preserve prior membership.
+- `POST /internal/v2/management/plans/{id}/run` prepares the full active
+  inventory for the plan's request conditions. List its runs at
+  `GET /internal/v2/management/plans/{id}/runs`.
+- Scope each product credential to `<product_key>/<region>`. Read
+  `GET /internal/v2/results/{provider}/snapshot` and use `next_page` to
+  finish pagination. Persist the returned `cursor` with local application of
+  results. The maximum page size is 50. Poll
+  `GET /internal/v2/results/{provider}?after=<cursor>`.
+  A 410 response calls for a fresh snapshot.
+- Manage result buffer retention through `GET` and `PUT` on
+  `/internal/v2/management/result-retention`. Center prunes expired entries
+  in bounded batches while retaining current results with active owners.
+
+Steam Events uses separate `event_article` and `event_interactions` result
+sections. Each uses the AppID as its source key and a JSON condition key
+containing `announcement_gid` and the actual Steam `language` code.
+The same condition key joins an article to its most recent known interaction
+counts. A counter change advances only the interaction section.
+
+Steam Catalog discovery runs only when an operator invokes or enables a
+`steam.catalog` plan. Give the selected Worker its own `steam_catalog_key`
+and configure the `steam_web_api` policy and any applicable shared account.
+Each Run admits up to 64 pages of up to 64 AppIDs. A later Run resumes from
+the last committed continuation if the window or page limit stops the scan.
+Read discovered entries through `GET /internal/v2/management/catalog/steam`
+with `after` and `limit`. The standalone catalog never adds product members.
 
 ## Verify the change
 
-Use `task check` for native build, tests and both SQL generations. Run the Center round trip against a migrated disposable PostgreSQL database on loopback whose name ends in `_native_test`.
+~~~powershell
+task check
+task check:native TEST_CONFIG=<disposable-center-yaml>
+task check:native:workers TEST_CONFIG=<fresh-disposable-worker-test-center-yaml>
+task check:native:budget TEST_CONFIG=<fresh-disposable-budget-test-center-yaml>
+~~~
 
-```powershell
-go test -count=1 -v ./internal/center -args -v2-config <disposable-center-yaml>
-```
-
-The native test starts the Center HTTP listener and simulates two product endpoints. It exercises the collection lease and submission services with a synthetic Provider response, then reads the sample through the product HTTP API. Worker process and third-party network verification are separate.
-
-The V2 Worker listener and its database-managed node and rate policy are pending. For this implementation checkpoint, `v2 serve` runs the development Center and the existing `serve` and `worker` commands remain on V1. Remove the transitional command split when the new Worker path passes end-to-end acceptance.
+The native tasks use migrated, disposable loopback PostgreSQL databases
+with names ending in `_native_test`. The Worker suite requires an empty
+product registry and starts two native Worker subprocesses against an
+actual Center. The budget suite requires a fresh database and verifies the
+shared ledger across two egress groups and the current Players slot. The
+remaining native suites cover registry, snapshots, Steam Events persistence
+and partially successful Work. See the
+[V2-B acceptance record](harvest-v2b-acceptance.md) for development runtime evidence.
+The [operations guide](operations.md) documents deployment and recovery.

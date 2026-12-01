@@ -18,7 +18,7 @@ import (
 )
 
 func Migrate(ctx context.Context, cfg config.Database, action string, out io.Writer) error {
-	return migrate(ctx, cfg, action, out, db.Migrations, "public.goose_db_version", nil)
+	return migrate(ctx, cfg, action, out, db.Migrations, versionTable, checkTarget)
 }
 
 func migrate(ctx context.Context, cfg config.Database, action string, out io.Writer, sources fs.FS, versionTable string, check func(context.Context, *pgxpool.Pool) error) error {

@@ -46,6 +46,7 @@ type Effect struct {
 	Section      string
 	ConditionKey string
 	EgressRegion string
+	EgressGroup  string
 	Data         jsontext.Value
 	SemanticHash string // Validated by the Provider before constructing the effect.
 	ObservedAt   time.Time
@@ -65,6 +66,12 @@ func Record(ctx context.Context, tx pgx.Tx, provider string, effects []Effect) e
 		return err
 	}
 	for _, effect := range effects {
+		if provider == "steam" && effect.Section == "events" {
+			if err := recordSteamEvents(ctx, q, effect); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := record(ctx, q, provider, effect); err != nil {
 			return err
 		}
@@ -107,7 +114,7 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 		return q.SaveCurrentResult(ctx, v2queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
-			EgressRegion: effect.EgressRegion, Position: current.Position,
+			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: current.Position,
 		})
 	}
 	if !sameContent {
@@ -134,7 +141,7 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 		if err := q.SaveCurrentResult(ctx, v2queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
-			EgressRegion: effect.EgressRegion, Position: position,
+			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: position,
 		}); err != nil {
 			return err
 		}

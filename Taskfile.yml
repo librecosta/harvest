@@ -7,22 +7,23 @@ vars:
   CONFIG: '{{.ROOT_DIR}}/config.yaml'
   WORKER_CONFIG: '{{.ROOT_DIR}}/config.worker.yaml'
   BIN: './bin/harvest{{exeExt}}'
+  WORKER_BIN: './bin/harvest-worker{{exeExt}}'
   SQLC: 'github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1'
 
 tasks:
   install:
-    desc: Download Go dependencies and install the Harvest CLI in Go's binary directory
+    desc: Download Go dependencies and install the Harvest CLI
     cmds:
       - go mod download
       - go install ./cmd/harvest
 
   build:
-    desc: Build the native CLI into bin/
+    desc: Build the native CLI
     cmds:
       - go build -trimpath -o "{{.BIN}}" ./cmd/harvest
 
   build:linux:
-    desc: Build a static Linux binary on the host for Docker packaging
+    desc: Build a static Linux binary on the host for packaging
     vars:
       ARCH: '{{default "amd64" .ARCH}}'
     env:
@@ -33,12 +34,12 @@ tasks:
       - go build -trimpath -ldflags="-s -w" -o bin/linux/{{.ARCH}}/harvest ./cmd/harvest
 
   dev:
-    desc: Build and run the local server in the foreground
+    desc: Run the Center in the foreground
     cmds:
       - task: start
 
   start:
-    desc: Run a foreground server owned by this checkout
+    desc: Run the Center owned by this checkout
     env:
       HARVEST_TASK_CONFIG: '{{.CONFIG}}'
     cmds:
@@ -46,17 +47,17 @@ tasks:
       - '"{{.BIN}}" serve --local --config "$HARVEST_TASK_CONFIG"'
 
   dev:worker:
-    desc: Build and run a remote worker in the foreground
+    desc: Run a Worker in the foreground
     env:
       HARVEST_TASK_WORKER_CONFIG: '{{.WORKER_CONFIG}}'
     cmds:
-      - task: build
-      - '"{{.BIN}}" worker --config "$HARVEST_TASK_WORKER_CONFIG"'
+      - go build -trimpath -o "{{.WORKER_BIN}}" ./cmd/harvest
+      - '"{{.WORKER_BIN}}" worker --config "$HARVEST_TASK_WORKER_CONFIG"'
 
   stop:
-    desc: Request graceful shutdown from the authenticated checkout owner
+    desc: Request authenticated shutdown of this checkout's Center
     cmds:
-      - 'go run ./cmd/harvest stop'
+      - go run ./cmd/harvest stop
 
   test:
     cmds:
@@ -71,25 +72,51 @@ tasks:
       - go mod tidy -diff
       - go vet ./...
       - task: test
-      - task: build
+      - go build -trimpath -o "./bin/harvest-check{{exeExt}}" ./cmd/harvest
       - task: sql:check
 
+  check:native:
+    desc: Run Center and result-store round trips on disposable loopback PostgreSQL
+    requires:
+      vars: [TEST_CONFIG]
+    env:
+      HARVEST_TEST_CONFIG: '{{.TEST_CONFIG}}'
+    cmds:
+      - go test -count=1 -v ./internal/center -args -v2-config "$HARVEST_TEST_CONFIG"
+      - go test -count=1 -v ./internal/results -args -v2-config "$HARVEST_TEST_CONFIG"
+      - go test -count=1 -v ./internal/collection -args -v2-config "$HARVEST_TEST_CONFIG"
+
+  check:native:workers:
+    desc: Run Center and two native Worker subprocesses on fresh disposable loopback PostgreSQL
+    requires:
+      vars: [TEST_CONFIG]
+    env:
+      HARVEST_TEST_CONFIG: '{{.TEST_CONFIG}}'
+    cmds:
+      - go test -count=1 -v ./internal/worker -args -v2-config "$HARVEST_TEST_CONFIG"
+
+  check:native:budget:
+    desc: Verify shared daily budget and overdue Players slots on fresh disposable loopback PostgreSQL
+    requires:
+      vars: [TEST_CONFIG]
+    env:
+      HARVEST_TEST_CONFIG: '{{.TEST_CONFIG}}'
+    cmds:
+      - go test -count=1 -v ./internal/center -run '^TestNativeV2SharedDailyBudget$' -args -v2-budget-config "$HARVEST_TEST_CONFIG"
+
   sql:generate:
-    desc: Generate pgx code from the committed SQL sources
+    desc: Generate pgx code from the committed SQL
     cmds:
       - go run {{.SQLC}} generate
-      - go run {{.SQLC}} -f sqlc.v2.yaml generate
 
   sql:check:
-    desc: Check Goose migration syntax and compare generated pgx code
+    desc: Validate Goose migrations and compare generated pgx code
     cmds:
-      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/migrations validate
-      - go run {{.SQLC}} diff
       - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/v2/migrations validate
-      - go run {{.SQLC}} -f sqlc.v2.yaml diff
+      - go run {{.SQLC}} diff
 
   migrate:
-    desc: Inspect or explicitly apply embedded migrations against the configured database
+    desc: Inspect or explicitly apply the embedded PostgreSQL migrations
     vars:
       ACTION: '{{default "status" .ACTION}}'
     env:
@@ -97,45 +124,3 @@ tasks:
       HARVEST_TASK_ACTION: '{{.ACTION}}'
     cmds:
       - go run ./cmd/harvest migrate "$HARVEST_TASK_ACTION" --config "$HARVEST_TASK_CONFIG"
-
-  policy:init:
-    desc: Initialize policy once from a dedicated maintenance YAML
-    vars:
-      POLICY_CONFIG: '{{default "config.policy.yaml" .POLICY_CONFIG}}'
-    env:
-      HARVEST_TASK_CONFIG: '{{.POLICY_CONFIG}}'
-    cmds:
-      - go run ./cmd/harvest policy init --config "$HARVEST_TASK_CONFIG"
-
-  check:docker:
-    desc: Validate deployment Compose and build the local Linux image
-    cmds:
-      - task: build:linux
-      - docker compose config --quiet
-      - docker build -t harvest:local .
-
-  check:containers:
-    desc: Docker-only. Verify lifecycle, execution, egress, recovery and live policy on disposable PostgreSQL 18
-    cmds:
-      - go test -tags=integration -count=1 -timeout=12m -v ./integration
-
-  check:docker:soak:
-    aliases: [check:soak]
-    desc: Docker-only. Run a 15-minute mixed workload against disposable local fixtures
-    env:
-      HARVEST_D_SOAK: '1'
-    cmds:
-      - go test -tags=integration -run '^TestD$' -count=1 -timeout=19m -v ./integration
-
-  check:docker:public-smoke:
-    aliases: [check:public-smoke]
-    desc: Docker-only. Run one explicitly authorized Web or Storefront Job through a supplied proxy and disposable DB
-    env:
-      HARVEST_PUBLIC_SMOKE_CONFIRM: '{{.CONFIRM}}'
-      HARVEST_PUBLIC_SMOKE_SOURCE: '{{.SOURCE}}'
-      HARVEST_PUBLIC_SMOKE_TARGET: '{{.TARGET}}'
-      HARVEST_PUBLIC_SMOKE_LANGUAGE: '{{default "english" .LANGUAGE}}'
-      HARVEST_PUBLIC_SMOKE_COUNTRY: '{{default "US" .COUNTRY}}'
-      HARVEST_PUBLIC_SMOKE_WORKER: '{{.WORKER_CONFIG}}'
-    cmds:
-      - go test -tags='integration harvest_public_smoke' -run '^TestPublicSmoke$' -count=1 -timeout=2m -v ./integration

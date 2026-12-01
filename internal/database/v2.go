@@ -4,23 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/librecosta/harvest/db"
-	"github.com/librecosta/harvest/internal/config"
 )
 
-const v2VersionTable = "public.harvest_v2_goose"
-
-func MigrateV2(ctx context.Context, cfg config.Database, action string, out io.Writer) error {
-	return migrate(ctx, cfg, action, out, db.V2Migrations, v2VersionTable, checkV2Target)
-}
+const versionTable = "public.harvest_v2_goose"
 
 // A new V2 database may have Goose metadata from a partially applied V2
 // migration. Other application schemas and unrelated objects are rejected.
-func checkV2Target(ctx context.Context, pool *pgxpool.Pool) error {
+func checkTarget(ctx context.Context, pool *pgxpool.Pool) error {
 	var otherObjects bool
 	err := pool.QueryRow(ctx, `SELECT
 		EXISTS (SELECT FROM pg_catalog.pg_namespace
@@ -34,15 +26,15 @@ func checkV2Target(ctx context.Context, pool *pgxpool.Pool) error {
 		return errors.New("cannot verify the Harvest V2 database target")
 	}
 	if otherObjects {
-		return errors.New("Harvest V2 requires a dedicated database; existing application objects were found")
+		return errors.New("Harvest database contains legacy or unrelated application objects")
 	}
 	return nil
 }
 
-func CheckV2Schema(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var version int64
 	var applied, tablesPresent bool
-	const expected = 5
+	const expected = 10
 	err := pool.QueryRow(ctx, `SELECT version_id, is_applied,
 		pg_catalog.to_regclass('harvest_v2.product_sources') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.source_members') IS NOT NULL

@@ -120,11 +120,24 @@ func MaxRequests(request Request) int {
 	if request.Kind == "web.dns" {
 		return len(op.Observation.Scopes(task))
 	}
+	return compiledRequestLimit(op)
+}
+
+// MaxRequestsForKind is the upper bound for default Plan Work before source materialization.
+func MaxRequestsForKind(kind string) int {
+	op, ok := operations[kind]
+	if !ok {
+		return 0
+	}
+	return compiledRequestLimit(op)
+}
+
+func compiledRequestLimit(op operation) int {
 	n := int(op.Network.MaxRequests)
 	if op.Network.Robots {
 		n += int(operations["web.robots"].Network.MaxRequests)
 	}
-	if request.Kind == "web.assets" {
+	if op.Capability.Capability == "web.assets" {
 		n += int(operations["web.http"].Network.MaxRequests + op.Network.MaxRequests)
 	}
 	return n
@@ -248,12 +261,21 @@ func Normalize(req Request, result Result) (Result, error) {
 func normalize(op operation, task provider.Task, result Result) (Result, error) {
 	policy := op.Observation
 	expected := policy.Scopes(task)
+	required := len(expected)
+	optionalTLS := false
+	if op.Capability.Capability == "web.http" {
+		if scope, ok := provider.WebHTTPTLSScope(task); ok {
+			expected = append(expected, scope)
+			optionalTLS = true
+		}
+	}
 	if len(result.Sections) > len(expected) || len(expected) > provider.MaxSegments ||
 		(result.Code != "" && !provider.Identifier(result.Code)) {
 		return Result{}, ErrResult
 	}
 	result.Sections = slices.Clone(result.Sections)
 	var valid, totalBytes int
+	var httpAt, tlsAt time.Time
 	for i := range result.Sections {
 		s := &result.Sections[i]
 		dims := maps.Clone(s.Dimensions)
@@ -274,14 +296,22 @@ func normalize(op operation, task provider.Task, result Result) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		if isValid {
+		if optionalTLS && s.Kind == "tls" {
+			if !isValid || s.State != "present" {
+				return Result{}, ErrResult
+			}
+			tlsAt = s.ObservedAt
+		} else if isValid {
 			valid++
+			if optionalTLS && s.Kind == "http" {
+				httpAt = s.ObservedAt
+			}
 		}
 		totalBytes += len(s.Data)
 	}
-	if totalBytes > provider.MaxCompletionBody ||
-		(result.State == "succeeded" && (valid != len(result.Sections) || len(expected) != 0 || result.Code != "")) ||
-		(result.State == "partial" && (valid == 0 || (valid == len(result.Sections) && len(expected) == 0) || result.Code == "")) ||
+	if totalBytes > provider.MaxCompletionBody || !tlsAt.IsZero() && !tlsAt.Equal(httpAt) ||
+		(result.State == "succeeded" && (valid != required || result.Code != "")) ||
+		(result.State == "partial" && (valid == 0 || valid == required || result.Code == "")) ||
 		(result.State == "failed" && (valid != 0 || result.Code == "")) ||
 		!slices.Contains([]string{"succeeded", "partial", "failed"}, result.State) {
 		return Result{}, ErrResult
@@ -333,4 +363,16 @@ func normalizeSection(policy *provider.ObservationPolicy, task provider.Task, sc
 	default:
 		return false, ErrResult
 	}
+}
+
+// KindsForClass provides compiled dispatch candidates for Center admission.
+func KindsForClass(class string) []string {
+	var kinds []string
+	for kind := range operations {
+		if Class(kind) == class {
+			kinds = append(kinds, kind)
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
 }

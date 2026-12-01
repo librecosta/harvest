@@ -7,6 +7,7 @@ package v2queries
 import (
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"uuid"
 )
 
@@ -24,27 +25,29 @@ type HarvestV2CollectionPlan struct {
 }
 
 type HarvestV2CollectionRun struct {
-	ID             uuid.UUID
-	PlanID         uuid.UUID
-	Provider       string
-	Kind           string
-	PlanRevision   int64
-	Scopes         []byte
-	SlotAt         *time.Time
-	WindowStart    time.Time
-	WindowEnd      time.Time
-	State          string
-	Result         *string
-	SourceCount    int64
-	WorkCount      int64
-	CompletedCount int64
-	FailedCount    int64
-	ExpiredCount   int64
-	CancelledCount int64
-	LastClaimAt    *time.Time
-	CreatedAt      time.Time
-	PreparedAt     *time.Time
-	FinishedAt     *time.Time
+	ID               uuid.UUID
+	PlanID           uuid.UUID
+	Provider         string
+	Kind             string
+	PlanRevision     int64
+	Scopes           []byte
+	SlotAt           *time.Time
+	WindowStart      time.Time
+	WindowEnd        time.Time
+	State            string
+	Result           *string
+	SourceCount      int64
+	WorkCount        int64
+	CompletedCount   int64
+	FailedCount      int64
+	ExpiredCount     int64
+	CancelledCount   int64
+	LastClaimAt      *time.Time
+	CreatedAt        time.Time
+	PreparedAt       *time.Time
+	FinishedAt       *time.Time
+	CatalogContinues bool
+	PartialCount     int64
 }
 
 type HarvestV2CurrentResult struct {
@@ -57,6 +60,87 @@ type HarvestV2CurrentResult struct {
 	ReceivedAt   time.Time
 	EgressRegion string
 	Position     int64
+	EgressGroup  string
+}
+
+type HarvestV2NetworkAccount struct {
+	ID            string
+	WindowSeconds int32
+	Requests      int32
+	DailyLimit    int32
+	Enabled       bool
+	Revision      int64
+	CooldownUntil *time.Time
+}
+
+type HarvestV2NetworkGrant struct {
+	ID                uuid.UUID
+	WorkID            uuid.UUID
+	LeaseID           uuid.UUID
+	Generation        int64
+	WorkerID          string
+	BootID            uuid.UUID
+	NodeID            uuid.UUID
+	Region            string
+	EgressGroup       string
+	Class             string
+	AccountID         *string
+	Requests          int32
+	Slots             int32
+	Policy            []byte
+	Advertisement     []byte
+	ReservedAt        time.Time
+	ExpiresAt         time.Time
+	SettledAt         *time.Time
+	Used              *int32
+	Unused            *int32
+	RetryAfterSeconds *int32
+	LatencyMillis     *int64
+}
+
+type HarvestV2NetworkGroupLease struct {
+	EgressGroup string
+	WorkerID    string
+	BootID      uuid.UUID
+	ExpiresAt   time.Time
+}
+
+type HarvestV2NetworkNode struct {
+	ID          uuid.UUID
+	WorkerID    string
+	Profile     string
+	PathID      string
+	Region      string
+	EgressGroup string
+	Enabled     bool
+	Revision    int64
+}
+
+type HarvestV2NetworkPolicy struct {
+	EgressGroup     string
+	Class           string
+	WindowSeconds   int32
+	Requests        int32
+	Burst           int32
+	Concurrency     int32
+	TimeoutSeconds  int32
+	MaxAttempts     int32
+	RetrySeconds    int32
+	CooldownSeconds int32
+	AccountID       *string
+	Enabled         bool
+	Revision        int64
+	CooldownUntil   *time.Time
+}
+
+type HarvestV2NetworkWorker struct {
+	ID             string
+	MaxSlots       int32
+	Enabled        bool
+	Revision       int64
+	BootID         *uuid.UUID
+	OnlineUntil    *time.Time
+	Advertisements []byte
 }
 
 type HarvestV2ProductSource struct {
@@ -106,6 +190,9 @@ type HarvestV2ResultRetention struct {
 	Singleton  bool
 	Revision   int64
 	BufferDays int32
+	RunDays    int32
+	WorkDays   int32
+	OrphanDays int32
 }
 
 type HarvestV2RunItem struct {
@@ -125,6 +212,7 @@ type HarvestV2RunItem struct {
 	Reason             *string
 	Attempts           int32
 	PriorSuccessAt     *time.Time
+	Params             []byte
 }
 
 type HarvestV2RunSource struct {
@@ -136,6 +224,19 @@ type HarvestV2RunSource struct {
 type HarvestV2SourceMember struct {
 	ProductSourceID    uuid.UUID
 	CanonicalSourceKey string
+}
+
+type HarvestV2SteamCatalogEntry struct {
+	AppID             int64
+	Name              string
+	LastModified      int64
+	PriceChangeNumber pgtype.Numeric
+	ObservedAt        time.Time
+}
+
+type HarvestV2SteamCatalogProgress struct {
+	Singleton bool
+	NextAppID int64
 }
 
 type HarvestV2WorkReceipt struct {

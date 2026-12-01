@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/librecosta/harvest/internal/protocol"
 )
 
 func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
@@ -26,9 +27,22 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 	management.Put("/plans/:id", a.updatePlan)
 	management.Post("/plans/:id/run", a.runPlan)
 	management.Get("/plans/:id/runs", a.listRuns)
+	management.Get("/runs/:id/capacity", a.runCapacity)
 	management.Get("/runs/:id", a.getRun)
 	management.Get("/result-retention", a.retention)
 	management.Put("/result-retention", a.updateRetention)
+
+	management.Get("/catalog/steam", a.catalog)
+	management.Get("/network", a.networkConfig)
+	management.Put("/network/workers", a.saveWorker)
+	management.Put("/network/nodes", a.saveNode)
+	management.Put("/network/policies", a.savePolicy)
+	management.Put("/network/accounts", a.saveAccount)
+
+	worker := authenticate(a.workers)
+	app.Post(protocol.HeartbeatPath, worker, a.heartbeat)
+	app.Post(protocol.ClaimPath, worker, a.claim)
+	app.Post(protocol.ResultsPath, worker, a.submit)
 
 	publicResults := app.Group("/internal/v2/results", authenticate(a.products))
 	publicResults.Get("/:provider/snapshot", a.snapshot)

@@ -2,6 +2,7 @@
 package center
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	json "encoding/json/v2"
@@ -15,10 +16,13 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/valyala/fasthttp"
 
 	"github.com/librecosta/harvest/internal/collection"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
+	"github.com/librecosta/harvest/internal/network"
+	"github.com/librecosta/harvest/internal/protocol"
 	"github.com/librecosta/harvest/internal/registry"
 	"github.com/librecosta/harvest/internal/results"
 )
@@ -30,6 +34,9 @@ type api struct {
 	results    *results.Service
 	operators  map[[32]byte]string
 	products   map[[32]byte]string
+	workers    map[[32]byte]string
+	network    *network.Service
+	routeTurn  atomic.Uint64
 }
 
 func newAPI(pool *pgxpool.Pool, auth config.V2Auth) *api {
@@ -53,6 +60,7 @@ func newAPI(pool *pgxpool.Pool, auth config.V2Auth) *api {
 	return &api{
 		pool: pool, registry: sourceRegistry, collection: collection.New(pool, sourceRegistry.SyncProvider),
 		results: results.New(pool), operators: tokenNames(auth.Operators), products: tokenNames(auth.Products),
+		workers: tokenNames(auth.Workers), network: network.New(pool),
 	}
 }
 
@@ -88,7 +96,7 @@ func Run(ctx context.Context, cfg config.V2Center, logger *slog.Logger) error {
 	}
 	defer pool.Close()
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-	err = database.CheckV2Schema(probe, pool)
+	err = database.CheckSchema(probe, pool)
 	cancel()
 	if err != nil {
 		return err
@@ -113,6 +121,12 @@ func Run(ctx context.Context, cfg config.V2Center, logger *slog.Logger) error {
 			return errorResponse(c, 500, "internal_error")
 		},
 	})
+	app.Server().HeaderReceived = func(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
+		if h.IsPost() && bytes.Equal(h.RequestURI(), []byte(protocol.ResultsPath)) {
+			return fasthttp.RequestConfig{MaxRequestBodySize: protocol.MaxResultBody}
+		}
+		return fasthttp.RequestConfig{}
+	}
 	app.Use(func(c fiber.Ctx) error {
 		request, cancel := context.WithTimeout(workCtx, 12*time.Second)
 		defer cancel()
@@ -126,7 +140,7 @@ func Run(ctx context.Context, cfg config.V2Center, logger *slog.Logger) error {
 		}
 		ctx, cancel := context.WithTimeout(ctx, config.ProbeTimeout)
 		defer cancel()
-		return database.CheckV2Schema(ctx, pool) == nil && ready.Load()
+		return database.CheckSchema(ctx, pool) == nil && ready.Load()
 	})
 	app.Hooks().OnListen(func(fiber.ListenData) error {
 		ready.Store(true)

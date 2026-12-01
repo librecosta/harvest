@@ -79,6 +79,62 @@ func (q *Queries) DeleteUnreferencedResultContent(ctx context.Context, arg Delet
 	return err
 }
 
+const equivalentCurrentTLS = `-- name: EquivalentCurrentTLS :one
+SELECT EXISTS (
+    SELECT FROM harvest_v2.current_results r
+    WHERE r.provider = 'web' AND r.source_key = $1 AND r.section = 'tls'
+      AND r.condition_key = $2 AND r.egress_group = $3
+      AND r.observed_at >= $4::timestamptz
+      AND r.observed_at < $5::timestamptz
+)
+`
+
+type EquivalentCurrentTLSParams struct {
+	SourceKey    string
+	ConditionKey string
+	EgressGroup  string
+	WindowStart  time.Time
+	WindowEnd    time.Time
+}
+
+func (q *Queries) EquivalentCurrentTLS(ctx context.Context, arg EquivalentCurrentTLSParams) (bool, error) {
+	row := q.db.QueryRow(ctx, equivalentCurrentTLS,
+		arg.SourceKey,
+		arg.ConditionKey,
+		arg.EgressGroup,
+		arg.WindowStart,
+		arg.WindowEnd,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const getCurrentResultData = `-- name: GetCurrentResultData :one
+SELECT c.data FROM harvest_v2.current_results r
+JOIN harvest_v2.result_contents c USING (provider, content_hash)
+WHERE r.provider = $1 AND r.source_key = $2 AND r.section = $3 AND r.condition_key = $4
+`
+
+type GetCurrentResultDataParams struct {
+	Provider     string
+	SourceKey    string
+	Section      string
+	ConditionKey string
+}
+
+func (q *Queries) GetCurrentResultData(ctx context.Context, arg GetCurrentResultDataParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getCurrentResultData,
+		arg.Provider,
+		arg.SourceKey,
+		arg.Section,
+		arg.ConditionKey,
+	)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const getCurrentResultIdentity = `-- name: GetCurrentResultIdentity :one
 SELECT content_hash, observed_at, position FROM harvest_v2.current_results
 WHERE provider = $1 AND source_key = $2 AND section = $3 AND condition_key = $4
@@ -126,18 +182,27 @@ func (q *Queries) GetResultHead(ctx context.Context, provider string) (GetResult
 }
 
 const getResultRetention = `-- name: GetResultRetention :one
-SELECT revision, buffer_days FROM harvest_v2.result_retention WHERE singleton
+SELECT revision, buffer_days, run_days, work_days, orphan_days FROM harvest_v2.result_retention WHERE singleton
 `
 
 type GetResultRetentionRow struct {
 	Revision   int64
 	BufferDays int32
+	RunDays    int32
+	WorkDays   int32
+	OrphanDays int32
 }
 
 func (q *Queries) GetResultRetention(ctx context.Context) (GetResultRetentionRow, error) {
 	row := q.db.QueryRow(ctx, getResultRetention)
 	var i GetResultRetentionRow
-	err := row.Scan(&i.Revision, &i.BufferDays)
+	err := row.Scan(
+		&i.Revision,
+		&i.BufferDays,
+		&i.RunDays,
+		&i.WorkDays,
+		&i.OrphanDays,
+	)
 	return i, err
 }
 
@@ -314,14 +379,14 @@ func (q *Queries) ResultAccess(ctx context.Context, arg ResultAccessParams) (int
 
 const saveCurrentResult = `-- name: SaveCurrentResult :exec
 INSERT INTO harvest_v2.current_results
-(provider, source_key, section, condition_key, content_hash, observed_at, received_at, egress_region, position)
-VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), $7, $8)
+(provider, source_key, section, condition_key, content_hash, observed_at, received_at, egress_region, position, egress_group)
+VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), $7, $8, $9)
 ON CONFLICT (provider, source_key, section, condition_key) DO UPDATE SET
     content_hash = EXCLUDED.content_hash,
     observed_at = EXCLUDED.observed_at,
     received_at = EXCLUDED.received_at,
     egress_region = EXCLUDED.egress_region,
-    position = EXCLUDED.position
+    position = EXCLUDED.position, egress_group = EXCLUDED.egress_group
 `
 
 type SaveCurrentResultParams struct {
@@ -333,6 +398,7 @@ type SaveCurrentResultParams struct {
 	ObservedAt   time.Time
 	EgressRegion string
 	Position     int64
+	EgressGroup  string
 }
 
 func (q *Queries) SaveCurrentResult(ctx context.Context, arg SaveCurrentResultParams) error {
@@ -345,6 +411,7 @@ func (q *Queries) SaveCurrentResult(ctx context.Context, arg SaveCurrentResultPa
 		arg.ObservedAt,
 		arg.EgressRegion,
 		arg.Position,
+		arg.EgressGroup,
 	)
 	return err
 }
@@ -366,25 +433,43 @@ func (q *Queries) SaveResultContent(ctx context.Context, arg SaveResultContentPa
 }
 
 const saveResultRetention = `-- name: SaveResultRetention :one
-UPDATE harvest_v2.result_retention SET revision = revision + 1, buffer_days = $1
-WHERE singleton AND revision = $2
-RETURNING revision, buffer_days
+UPDATE harvest_v2.result_retention SET revision = revision + 1, buffer_days = $1, run_days = $2, work_days = $3, orphan_days = $4
+WHERE singleton AND revision = $5
+RETURNING revision, buffer_days, run_days, work_days, orphan_days
 `
 
 type SaveResultRetentionParams struct {
 	BufferDays int32
+	RunDays    int32
+	WorkDays   int32
+	OrphanDays int32
 	Revision   int64
 }
 
 type SaveResultRetentionRow struct {
 	Revision   int64
 	BufferDays int32
+	RunDays    int32
+	WorkDays   int32
+	OrphanDays int32
 }
 
 func (q *Queries) SaveResultRetention(ctx context.Context, arg SaveResultRetentionParams) (SaveResultRetentionRow, error) {
-	row := q.db.QueryRow(ctx, saveResultRetention, arg.BufferDays, arg.Revision)
+	row := q.db.QueryRow(ctx, saveResultRetention,
+		arg.BufferDays,
+		arg.RunDays,
+		arg.WorkDays,
+		arg.OrphanDays,
+		arg.Revision,
+	)
 	var i SaveResultRetentionRow
-	err := row.Scan(&i.Revision, &i.BufferDays)
+	err := row.Scan(
+		&i.Revision,
+		&i.BufferDays,
+		&i.RunDays,
+		&i.WorkDays,
+		&i.OrphanDays,
+	)
 	return i, err
 }
 

@@ -52,6 +52,25 @@ func TestHourlyPlayersUsesNewestWindow(t *testing.T) {
 	}
 }
 
+func TestManualIntervalBeforeFirstSlotGetsFullWindow(t *testing.T) {
+	anchor := parseTime(t, "2025-07-01T00:00:00Z")
+	s, err := newSchedule(ScheduleSpec{Type: FixedInterval, TimeZone: "UTC", IntervalSeconds: 60, Anchor: anchor}, "web.http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := anchor.Add(-250 * time.Millisecond)
+	manualEnd := s.manualEnd(now)
+	if want := now.Add(time.Minute); !manualEnd.Equal(want) {
+		t.Fatalf("manual deadline before first slot is %v, want %v", manualEnd, want)
+	}
+	if firstSlot := s.next(now); !firstSlot.Equal(anchor) || !firstSlot.Before(manualEnd) {
+		t.Fatalf("first scheduled slot must keep its phase while the manual Run is active: %v", firstSlot)
+	}
+	if established := s.manualEnd(anchor.Add(20 * time.Second)); !established.Equal(anchor.Add(time.Minute)) {
+		t.Fatalf("manual Run under an established schedule changed its window: %v", established)
+	}
+}
+
 func TestExplicitSteamScopes(t *testing.T) {
 	input := PlanSpec{Provider: "steam", Kind: "steam.details", Schedule: ScheduleSpec{Type: FixedInterval, TimeZone: "UTC", IntervalSeconds: 86400,
 		Anchor: parseTime(t, "2025-07-01T00:00:00Z")}, Scopes: []Scope{{Language: "en", Market: "us"}, {Language: "zh-cn", Market: "cn"}}}

@@ -142,7 +142,7 @@ func TestNativeV2Center(t *testing.T) {
 	request("GET", management+"/plans", productTokenCN, nil, nil, 401)
 	var retention, updated results.Retention
 	request("GET", management+"/result-retention", ops, nil, &retention, 200)
-	request("PUT", management+"/result-retention", ops, results.Retention{Revision: retention.Revision, BufferDays: 7}, &updated, 200)
+	request("PUT", management+"/result-retention", ops, results.Retention{Revision: retention.Revision, BufferDays: 7, RunDays: retention.RunDays, WorkDays: retention.WorkDays, OrphanDays: retention.OrphanDays}, &updated, 200)
 	if updated.Revision != retention.Revision+1 || updated.BufferDays != 7 {
 		t.Fatalf("result retention update: %+v", updated)
 	}

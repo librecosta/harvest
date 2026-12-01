@@ -29,7 +29,7 @@ func (a *api) prune(ctx context.Context, logger *slog.Logger) {
 	defer ticks.Stop()
 	for {
 		cycle, cancel := context.WithTimeout(ctx, 5*time.Second)
-		removed, err := a.results.PruneExpired(cycle, time.Now())
+		removed, err := a.cleanup(cycle, time.Now())
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -45,4 +45,24 @@ func (a *api) prune(ctx context.Context, logger *slog.Logger) {
 		case <-ticks.C:
 		}
 	}
+}
+
+func (a *api) cleanup(ctx context.Context, now time.Time) (int, error) {
+	policy, err := a.results.Retention(ctx)
+	if err != nil {
+		return 0, err
+	}
+	removed, err := a.results.PruneExpired(ctx, now, policy)
+	if err != nil {
+		return removed, err
+	}
+	workAge := time.Duration(policy.WorkDays) * 24 * time.Hour
+	runAge := time.Duration(policy.RunDays) * 24 * time.Hour
+	count, err := a.network.Prune(ctx, workAge)
+	removed += count
+	if err != nil {
+		return removed, err
+	}
+	count, err = a.collection.Prune(ctx, now.Add(-workAge), now.Add(-runAge))
+	return removed + count, err
 }

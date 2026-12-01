@@ -96,6 +96,39 @@ func TestCapacityArithmeticDoesNotOverflow(t *testing.T) {
 	}
 }
 
+func TestCapacityProjectsSubsequentFixedWindows(t *testing.T) {
+	reset := 5 * time.Minute
+	input := CapacityInput{RequestClass: "steam_web_api", Demand: 1000, Remaining: time.Hour,
+		Egress: []EgressCapacity{{Group: "hk", AvailableSlots: 1, RecentLatency: time.Second,
+			Limit: CapacityLimit{Requests: 180, Window: 5 * time.Minute, WindowRemaining: capacityCount(0), WindowReset: &reset}}}}
+	out, err := EstimateCapacity(input)
+	if err != nil || out.WindowCapacity != 1980 || out.Deficit != 0 {
+		t.Fatalf("expected eleven future windows after the exhausted one: %+v, %v", out, err)
+	}
+	input.Remaining = 4 * time.Minute
+	out, err = EstimateCapacity(input)
+	if err != nil || out.WindowCapacity != 0 || out.Deficit != 1000 {
+		t.Fatalf("capacity cannot borrow requests from the next window prematurely: %+v, %v", out, err)
+	}
+}
+
+func TestCapacityProjectsSharedDailyReset(t *testing.T) {
+	reset := 30 * time.Minute
+	input := CapacityInput{RequestClass: "steam_web_api", Demand: 100, Remaining: time.Hour,
+		Egress: []EgressCapacity{{Group: "hk", Account: "shared", AvailableSlots: 1, RecentLatency: time.Second,
+			Limit: CapacityLimit{Requests: 60, Window: time.Minute}}},
+		Accounts: map[string]CapacityLimit{"shared": {DailyRequests: 100, DailyRemaining: capacityCount(0), DailyReset: &reset}}}
+	out, err := EstimateCapacity(input)
+	if err != nil || out.WindowCapacity != 100 || out.Deficit != 0 {
+		t.Fatalf("the next UTC day should replenish shared allowance: %+v, %v", out, err)
+	}
+	input.Remaining = reset
+	out, err = EstimateCapacity(input)
+	if err != nil || out.WindowCapacity != 0 {
+		t.Fatalf("the shared account replenishes after the reset: %+v, %v", out, err)
+	}
+}
+
 func capacityCount(n int64) *int64 { return &n }
 
 func checkCapacity(t *testing.T, in CapacityInput, capacity, deficit int64, projected, nominal time.Duration, estimated bool, factors ...string) {

@@ -7,14 +7,18 @@ import (
 	"testing"
 )
 
-const workerYAML = `control_url: "http://127.0.0.1:8080"
-token: "worker_test_only_0123456789abcdefgh"
+const workerYAML = `name: fixture-worker
+center:
+  url: "http://127.0.0.1:8080"
+  token: "worker_test_only_0123456789abcdefgh"
 concurrency: 1
-offers:
-  - capability: "test.run"
-    request_schema: 1
-    output_schema: 1
-    implementation: "test_v1"
+`
+
+const directWorker = workerYAML + `egress:
+  profiles:
+    - name: direct-cn
+      mode: direct
+      direct_region: cn
 `
 
 const workerEgress = `egress:
@@ -38,17 +42,17 @@ func TestWorkerYAMLIsIndependentAndStrict(t *testing.T) {
 		name, yaml string
 		valid      bool
 	}{
-		{"worker", workerYAML, true},
-		{"Docker DNS", strings.Replace(workerYAML, "127.0.0.1", "harvest", 1), true},
-		{"explicit HTTPS", strings.Replace(workerYAML, "http://127.0.0.1", "https://harvest.example.invalid", 1), true},
-		{"empty control port", strings.Replace(workerYAML, "127.0.0.1:8080", "harvest:", 1), false},
-		{"invalid control port", strings.Replace(workerYAML, ":8080", ":65536", 1), false},
-		{"public DNS HTTP", strings.Replace(workerYAML, "127.0.0.1", "harvest.example.invalid", 1), false},
-		{"server fields", workerYAML + "database: {password: secret}\n", false},
-		{"unknown offer field", workerYAML + "    url: https://example.com\n", false},
-		{"plain public URL", strings.Replace(workerYAML, "127.0.0.1", "8.8.8.8", 1), false},
-		{"URL credentials", strings.Replace(workerYAML, "127.0.0.1", "user:secret@127.0.0.1", 1), false},
-		{"duplicate key", workerYAML + "concurrency: 2\n", false},
+		{"worker", directWorker, true},
+		{"Docker DNS", strings.Replace(directWorker, "127.0.0.1", "harvest", 1), true},
+		{"explicit HTTPS", strings.Replace(directWorker, "http://127.0.0.1", "https://harvest.example.invalid", 1), true},
+		{"empty control port", strings.Replace(directWorker, "127.0.0.1:8080", "harvest:", 1), false},
+		{"invalid control port", strings.Replace(directWorker, ":8080", ":65536", 1), false},
+		{"public DNS HTTP", strings.Replace(directWorker, "127.0.0.1", "harvest.example.invalid", 1), false},
+		{"server fields", directWorker + "database: {password: secret}\n", false},
+		{"obsolete Offers", directWorker + "offers: [{capability: test.run}]\n", false},
+		{"plain public URL", strings.Replace(directWorker, "127.0.0.1", "8.8.8.8", 1), false},
+		{"URL credentials", strings.Replace(directWorker, "127.0.0.1", "user:secret@127.0.0.1", 1), false},
+		{"duplicate key", directWorker + "concurrency: 2\n", false},
 		{"configured proxy", workerYAML + workerEgress, true},
 		{"remote DNS scheme", workerYAML + strings.Replace(workerEgress, "socks5://", "socks5h://", 1), false},
 		{"out of range port", workerYAML + strings.Replace(workerEgress, ":1080", ":70000", 1), false},
@@ -63,12 +67,12 @@ func TestWorkerYAMLIsIndependentAndStrict(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := LoadWorker(path)
+			cfg, err := LoadV2Worker(path)
 			if (err == nil) != test.valid {
 				t.Fatalf("unexpected validation result: %v", err)
 			}
-			if test.valid && (len(cfg.Offers) != 1 || cfg.Offers[0].Implementation != "test_v1") {
-				t.Fatal("worker offer was not decoded")
+			if test.valid && (cfg.Name != "fixture-worker" || len(cfg.Egress.Profiles) != 1) {
+				t.Fatal("worker identity or egress profile was not decoded")
 			}
 		})
 	}

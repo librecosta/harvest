@@ -12,6 +12,7 @@ import (
 
 	"github.com/librecosta/harvest/internal/collection"
 	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/registry"
 	"github.com/librecosta/harvest/internal/results"
 )
@@ -30,11 +31,11 @@ func reply(c fiber.Ctx, status int, value any, err error) error {
 		return c.SendStatus(status)
 	case err == nil:
 		return c.Status(status).JSON(value)
-	case errors.Is(err, errInput), errors.Is(err, registry.ErrInvalid), errors.Is(err, collection.ErrInvalid), errors.Is(err, results.ErrInvalid):
+	case errors.Is(err, errInput), errors.Is(err, registry.ErrInvalid), errors.Is(err, collection.ErrInvalid), errors.Is(err, results.ErrInvalid), errors.Is(err, network.ErrInvalid):
 		return errorResponse(c, 400, "invalid_request")
 	case errors.Is(err, results.ErrAccess):
 		return errorResponse(c, 403, "forbidden")
-	case errors.Is(err, registry.ErrConflict), errors.Is(err, collection.ErrConflict), errors.Is(err, results.ErrConflict):
+	case errors.Is(err, registry.ErrConflict), errors.Is(err, collection.ErrConflict), errors.Is(err, results.ErrConflict), errors.Is(err, network.ErrConflict):
 		return errorResponse(c, 409, "revision_or_identity_conflict")
 	case errors.Is(err, results.ErrSnapshotRequired):
 		return errorResponse(c, 410, "snapshot_required")

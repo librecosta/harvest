@@ -22,20 +22,6 @@ const (
 	ShutdownTimeout = 10 * time.Second
 )
 
-type Config struct {
-	HTTP        HTTP        `mapstructure:"http"`
-	Database    Database    `mapstructure:"database"`
-	Principals  []Principal `mapstructure:"principals"`
-	LocalWorker *Worker     `mapstructure:"local_worker"`
-	Retention   Retention   `mapstructure:"retention"`
-
-	SteamEvidence            SteamEvidence `mapstructure:"steam_evidence"`
-	SteamMediaV2Namespaces   []string      `mapstructure:"steam_media_preview_namespaces"`
-	SteamEventsNamespaces    []string      `mapstructure:"steam_events_preview_namespaces"`
-	SteamDetailsV3Namespaces []string      `mapstructure:"steam_rich_details_preview_namespaces"`
-	SteamAssetsNamespaces    []string      `mapstructure:"steam_assets_preview_namespaces"`
-}
-
 type HTTP struct {
 	Listen string `mapstructure:"listen"`
 }
@@ -48,55 +34,6 @@ type Database struct {
 	Password string `mapstructure:"password"`
 	TLSMode  string `mapstructure:"tls_mode"`
 	MaxConns int    `mapstructure:"max_connections"`
-}
-
-func Load(path string) (Config, error) {
-	var cfg Config
-	r := DefaultRetention()
-	s := DefaultSteamEvidence()
-	err := decode(path, &cfg, map[string]any{
-		"http.listen":                           "127.0.0.1:8080",
-		"database.port":                         5432,
-		"database.tls_mode":                     "verify-full",
-		"database.max_connections":              4,
-		"retention.event_days":                  r.EventDays,
-		"retention.history_days":                r.HistoryDays,
-		"retention.sample_days":                 r.SampleDays,
-		"retention.event_rows":                  r.EventRows,
-		"retention.event_bytes":                 r.EventBytes,
-		"retention.history_rows":                r.HistoryRows,
-		"retention.history_bytes":               r.HistoryBytes,
-		"steam_evidence.max_versions_per_scope": s.MaxVersions,
-		"steam_evidence.history_days":           s.HistoryDays,
-		"steam_evidence.namespace_budget_bytes": s.NamespaceBytes,
-		"steam_evidence.global_budget_bytes":    s.GlobalBytes,
-		"steam_evidence.prune_batch_size":       s.PruneBatch,
-	})
-	if err != nil {
-		return cfg, err
-	}
-	if err := cfg.validate(); err != nil {
-		return cfg, err
-	}
-	if err := cfg.Retention.validate(); err != nil {
-		return cfg, err
-	}
-	if err := cfg.SteamEvidence.validate(); err != nil {
-		return cfg, err
-	}
-	if !identifiers(cfg.SteamMediaV2Namespaces) {
-		return cfg, errors.New("invalid steam_media_preview_namespaces")
-	}
-	if !identifiers(cfg.SteamDetailsV3Namespaces) {
-		return cfg, errors.New("invalid steam_rich_details_preview_namespaces")
-	}
-	if !identifiers(cfg.SteamEventsNamespaces) {
-		return cfg, errors.New("invalid steam_events_preview_namespaces")
-	}
-	if !identifiers(cfg.SteamAssetsNamespaces) {
-		return cfg, errors.New("invalid steam_assets_preview_namespaces")
-	}
-	return cfg, validatePrincipals(cfg)
 }
 
 func decode(path string, dst any, defaults map[string]any) error {
@@ -187,15 +124,14 @@ func plainYAML(n *yaml.Node) bool {
 	}
 }
 
-func (cfg Config) validate() error {
-	host, portText, err := net.SplitHostPort(cfg.HTTP.Listen)
+func validateCenterEndpoint(http HTTP, db Database) error {
+	host, portText, err := net.SplitHostPort(http.Listen)
 	ip, ipErr := netip.ParseAddr(host)
 	port, portErr := strconv.ParseUint(portText, 10, 16)
 	if err != nil || ipErr != nil || ip.Zone() != "" || portErr != nil || port == 0 {
 		return errors.New("http.listen must be an IP address and a port from 1 to 65535")
 	}
 
-	db := cfg.Database
 	if db.Host == "" || strings.ContainsAny(db.Host, " /\\,[]%?#@\r\n\t\x00") ||
 		(strings.Contains(db.Host, ":") && net.ParseIP(db.Host) == nil) ||
 		db.Port < 1 || db.Port > 65535 {

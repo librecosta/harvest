@@ -7,7 +7,11 @@ import (
 	"testing"
 )
 
-const validConfig = `database:
+const validConfig = `auth:
+  operators:
+    - name: fixture
+      token: local-center-fixture-token-0123456789
+database:
   host: "localhost"
   name: "harvest"
   user: "harvest"
@@ -21,17 +25,17 @@ func TestExplicitYAML(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Load(path)
+	got, err := LoadV2Center(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.HTTP.Listen != "127.0.0.1:8080" || got.Database.Password != "fixture-secret:@" ||
+	if got.HTTP.Listen != "127.0.0.1:18080" || got.Database.Password != "fixture-secret:@" ||
 		got.Database.TLSMode != "verify-full" || got.Database.Port != 5432 ||
-		got.Database.MaxConns != 4 {
+		got.Database.MaxConns != 8 {
 		t.Fatal("explicit config and defaults were not preserved")
 	}
 	for _, badPath := range []string{"", path + ".json", path + ".yaml"} {
-		if _, err := Load(badPath); err == nil {
+		if _, err := LoadV2Center(badPath); err == nil {
 			t.Errorf("accepted invalid config path %q", badPath)
 		}
 	}
@@ -61,7 +65,7 @@ func TestRejectInvalidYAML(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Load(path); err == nil || strings.Contains(err.Error(), "fixture-secret") {
+			if _, err := LoadV2Center(path); err == nil || strings.Contains(err.Error(), "fixture-secret") {
 				t.Fatal("expected a sanitized configuration rejection")
 			}
 		})

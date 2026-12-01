@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -13,20 +14,17 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/librecosta/harvest/internal/center"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
-	"github.com/librecosta/harvest/internal/execution"
 	"github.com/librecosta/harvest/internal/localrun"
-	"github.com/librecosta/harvest/internal/provider"
-	"github.com/librecosta/harvest/internal/server"
 	"github.com/librecosta/harvest/internal/worker"
 )
 
-func Run(args []string, registry *provider.Registry, logger *slog.Logger) error {
-	// pgx inherits libpq variables before applying a connection string. Clear
-	// them in this process before command execution so YAML owns the settings.
-	for _, item := range os.Environ() {
-		key, _, _ := strings.Cut(item, "=")
+func Run(args []string, logger *slog.Logger) error {
+	// pgx parses libpq environment settings before the explicit endpoint.
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(strings.ToUpper(key), "PG") {
 			if err := os.Unsetenv(key); err != nil {
 				return errors.New("cannot clear ambient PostgreSQL settings")
@@ -35,12 +33,12 @@ func Run(args []string, registry *provider.Registry, logger *slog.Logger) error 
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	root := rootCommand(registry, logger)
+	root := rootCommand(logger)
 	root.SetArgs(args)
 	return root.ExecuteContext(ctx)
 }
 
-func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Command {
+func rootCommand(logger *slog.Logger) *cobra.Command {
 	root := &cobra.Command{
 		Use: "harvest", Short: "Harvest data acquisition engine",
 		SilenceErrors: true, SilenceUsage: true,
@@ -48,11 +46,11 @@ func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Comman
 	}
 	var path string
 	root.PersistentFlags().StringVar(&path, "config", "", "path to an explicit YAML configuration file")
-	var local bool
+	var local, workerProbe bool
 	serve := &cobra.Command{
-		Use: "serve", Short: "Run the Harvest control plane", Args: cobra.NoArgs,
+		Use: "serve", Short: "Run the Harvest Center", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(path)
+			cfg, err := config.LoadV2Center(path)
 			if err != nil {
 				return err
 			}
@@ -65,40 +63,38 @@ func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Comman
 				}
 				defer cleanup()
 			}
-			return server.Run(ctx, cfg, registry, logger)
+			return center.Run(ctx, cfg, logger)
 		},
 	}
-	serve.Flags().BoolVar(&local, "local", false, "enable this working directory's authenticated stop command")
-
-	workerCmd := &cobra.Command{
-		Use: "worker", Short: "Run a remote Harvest worker", Args: cobra.NoArgs,
+	serve.Flags().BoolVar(&local, "local", false, "enable this checkout's authenticated stop command")
+	workerCommand := &cobra.Command{
+		Use: "worker", Short: "Run a Harvest Worker", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.LoadWorker(path)
+			cfg, err := config.LoadV2Worker(path)
 			if err != nil {
 				return err
 			}
-			return worker.Run(cmd.Context(), cfg, registry, logger)
+			return worker.Run(cmd.Context(), cfg, logger)
 		},
 	}
-	var workerProbe bool
 	health := &cobra.Command{
-		Use: "healthcheck", Short: "Check server or worker control-plane readiness", Args: cobra.NoArgs,
+		Use: "healthcheck", Short: "Check process readiness", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if workerProbe {
-				cfg, err := config.LoadWorker(path)
+				cfg, err := config.LoadV2Worker(path)
 				if err != nil {
 					return err
 				}
-				return worker.Probe(cmd.Context(), cfg, registry)
+				return worker.Probe(cmd.Context(), cfg)
 			}
-			cfg, err := config.Load(path)
+			cfg, err := config.LoadV2Center(path)
 			if err != nil {
 				return err
 			}
-			return server.Probe(cmd.Context(), cfg.HTTP)
+			return probeCenter(cmd.Context(), cfg.HTTP.ProbeAddress())
 		},
 	}
-	health.Flags().BoolVar(&workerProbe, "worker", false, "probe with an explicit worker YAML and credential")
+	health.Flags().BoolVar(&workerProbe, "worker", false, "probe a Worker listener")
 	migrate := &cobra.Command{
 		Use: "migrate [status|up]", Short: "Inspect or apply the embedded Goose migrations",
 		Args: cobra.ExactArgs(1), ValidArgs: []string{"status", "up"},
@@ -106,7 +102,7 @@ func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Comman
 			if args[0] != "status" && args[0] != "up" {
 				return errors.New("migrate requires status or up")
 			}
-			cfg, err := config.Load(path)
+			cfg, err := config.LoadV2Center(path)
 			if err != nil {
 				return err
 			}
@@ -116,46 +112,37 @@ func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Comman
 		},
 	}
 	stop := &cobra.Command{
-		Use: "stop", Short: "Request graceful shutdown of this checkout's local server", Args: cobra.NoArgs,
+		Use: "stop", Short: "Stop this checkout's foreground Center", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			requested, err := localrun.Stop()
+			stopped, err := localrun.Stop()
 			if err != nil {
 				return err
 			}
-			message := "No local Harvest run in this checkout."
-			if requested {
-				message = "Requested graceful shutdown."
+			if stopped {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "Requested graceful shutdown.")
+			} else {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "No local Harvest Center in this checkout.")
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), message)
 			return err
 		},
 	}
-	policy := &cobra.Command{Use: "policy", Short: "Initialize the database-owned operational policy"}
-	policy.AddCommand(&cobra.Command{
-		Use: "init", Short: "Initialize the operational policy from a dedicated YAML once", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.LoadPolicy(path)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-			defer cancel()
-			pool, err := database.Open(ctx, cfg.Database)
-			if err != nil {
-				return err
-			}
-			defer pool.Close()
-			if err := database.CheckSchema(ctx, pool); err != nil {
-				return err
-			}
-			engine := execution.New(pool, registry, cfg.Principals, config.DefaultRetention())
-			if err := engine.InitNetworkPolicy(ctx, cfg.Network); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Initialized network policy revision 1.")
-			return err
-		},
-	})
-	root.AddCommand(serve, workerCmd, health, migrate, stop, policy, v2Command(&path, logger))
+	root.AddCommand(serve, workerCommand, health, migrate, stop)
 	return root
+}
+
+func probeCenter(ctx context.Context, address string) error {
+	client := &http.Client{Timeout: config.ProbeTimeout, Transport: &http.Transport{DisableKeepAlives: true}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/readyz", nil)
+	if err != nil {
+		return errors.New("invalid Center probe address")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New("Center is unavailable")
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("Center is not ready")
+	}
+	return nil
 }

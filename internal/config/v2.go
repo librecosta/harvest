@@ -18,6 +18,7 @@ type V2Center struct {
 type V2Auth struct {
 	Operators []V2Credential `mapstructure:"operators"`
 	Products  []V2Credential `mapstructure:"products"`
+	Workers   []V2Credential `mapstructure:"workers"`
 
 	SourceKeys []V2Credential `mapstructure:"source_credentials"`
 }
@@ -31,26 +32,26 @@ type V2Credential struct {
 func LoadV2Center(path string) (V2Center, error) {
 	var cfg V2Center
 	if err := decode(path, &cfg, map[string]any{
-		"http.listen":              "127.0.0.1:18082",
+		"http.listen":              "127.0.0.1:18080",
 		"database.port":            5432,
 		"database.tls_mode":        "verify-full",
 		"database.max_connections": 8,
 	}); err != nil {
 		return cfg, err
 	}
-	if err := (Config{HTTP: cfg.HTTP, Database: cfg.Database}).validate(); err != nil {
+	if err := validateCenterEndpoint(cfg.HTTP, cfg.Database); err != nil {
 		return cfg, err
 	}
 	host, _, _ := net.SplitHostPort(cfg.HTTP.Listen)
 	address, _ := netip.ParseAddr(host)
-	if !address.IsLoopback() && !address.IsPrivate() {
-		return cfg, errors.New("Harvest V2 http.listen must be a loopback or private address")
+	if !address.IsLoopback() && !address.IsPrivate() && !address.IsUnspecified() {
+		return cfg, errors.New("Harvest V2 http.listen must be loopback, private, or an explicitly isolated wildcard bind")
 	}
 	if len(cfg.Auth.Operators) == 0 {
 		return cfg, errors.New("auth.operators must have at least one management credential")
 	}
 	seen := make(map[string]struct{})
-	for role, credentials := range [][]V2Credential{cfg.Auth.Operators, cfg.Auth.Products, cfg.Auth.SourceKeys} {
+	for role, credentials := range [][]V2Credential{cfg.Auth.Operators, cfg.Auth.Products, cfg.Auth.SourceKeys, cfg.Auth.Workers} {
 		names := make(map[string]struct{})
 		for _, credential := range credentials {
 			nameValid := v2Name.MatchString(credential.Name)

@@ -1,67 +1,34 @@
-# Architecture map
+# Architecture
 
-`cmd/harvest` loads the production Provider registry and invokes the CLI in
-`internal/command`. `internal/config` validates distinct server and worker
-YAML shapes. `internal/routers` owns the Fiber groups and route mapping.
-`internal/handlers` authenticates requests and handles the wire protocol.
-`internal/execution` owns the state machine and transactions through
-generated `internal/database/queries`. `internal/provider` owns compiled
-metadata, canonicalization, and typed capability validation. Workers use
-`internal/worker` to pull and finish attempts over authenticated HTTP.
-The integration harness adds a Provider when it re-executes its test binary.
+Harvest runs one Go binary as a Center or Worker. Each process reads its
+explicit YAML. PostgreSQL 18 holds Center state. Workers carry local egress
+and Provider credentials and use authenticated, private HTTP to reach Center.
 
-`internal/egress` owns Worker-local transports, route selection, pinned DNS,
-endpoint health and the scoped HTTP client. Each source round trip acquires
-an Attempt-fenced permit before dialing. `internal/execution` derives quota
-buckets from the active PostgreSQL policy, stored Job, compiled capability
-and authorized Worker path. The Worker releases a permit after closing the body.
-For Web, the control plane also binds the destination to the stored Target.
-Each same-origin redirect redeems one finished permit's destination digest.
-The Web Provider parses bounded HTTP/TLS evidence and sends typed DNS
-questions to a fixed DoH resolver through the same network boundary.
+| Path | Responsibility |
+| --- | --- |
+| `cmd/harvest`, `internal/command`, `internal/config` | Normal process commands, lifecycle and typed startup configuration |
+| `internal/center` | Fiber routes, role-separated authentication, scheduling and retention loops |
+| `internal/registry` | Registered product inventories, Provider canonicalization and atomic member replacement |
+| `internal/collection` | Plans, Run windows, deduplicated Work, lease fencing and receipts |
+| `internal/network` | Nodes, egress-group ownership, request classes, quota allocation and capacity estimates |
+| `internal/worker`, `internal/collectors` | Polling, bounded execution, request validation and Provider adaptation |
+| `internal/provider`, `internal/egress` | Steam/Web parsing, validated upstream routing and response bounds |
+| `internal/results` | Current evidence, samples, snapshots, incremental cursors and retention |
+| `db/v2/migrations`, `db/v2/queries`, `internal/database/v2queries` | Goose schema, sqlc input and generated bindings |
 
-`internal/execution` also owns scoped Observation acceptance, last-known-good,
-change-stream cursors and retention. It commits acquisition results under the
-same Attempt fence. `internal/server` runs bounded result pruning with the
-other maintenance loops.
+Center synchronizes complete inventories per Provider outside database
+transactions. A successful request atomically replaces its source's members
+at the expected revision. Failed or invalid snapshots preserve the last
+successful membership. Run preparation freezes shared work across active
+members and includes explicit request conditions.
 
-The `steam.catalog` singleton uses one-shot Jobs in a dedicated namespace.
-The Worker adds its Steam key as a request header after the exact URI passes
-the Permit gate. Steam catalog and Storefront Attempts link their successful
-scopes to retained Observations, including unchanged confirmations.
+Workers apply request-class limits for the effective egress group. The Center
+owns any shared account allocations. Claims and receipts use lease and
+generation fences. Result writes serialize position assignment on the
+Provider head and commit with accepted Work. Product readers use membership
+and registration-bound cursors in consistent database snapshots.
 
-`internal/server` owns the pool, Scheduler, optional embedded worker and
-Fiber. Startup checks schema compatibility before binding. OnListen enables
-readiness and starts managed loops. Shutdown closes admission, stops
-reconciling and permits renew/complete during bounded pre-drain. Fiber
-OnPreShutdown enforces draining and OnPostShutdown closes the pool after
-HTTP. Startup rollback shares the same idempotent cleanup.
-
-`internal/localrun` holds a checkout lock while serving in local mode. Both
-sides authenticate the loopback stop request with fresh challenges bound to
-the checkout. The request cancels the same context used for OS signals.
-
-## Contracts
-
-- [Engineering baseline](../docs/harvest-a1-architecture-engineering-baseline.md)
-- [A1-A Provider, resource and transport](../docs/harvest-a1-a-provider-resource-transport.md)
-- [A1-B durable scheduling and execution](../docs/harvest-a1-b-distributed-scheduling-execution.md)
-- [A1-C storage, API and operations](../docs/harvest-a1-c-storage-api-operations.md)
-- [A1-P proxy and egress](../docs/harvest-a1-proxy-egress-contract.md)
-- [A1 implementation scope](../docs/harvest-v0.1-a1-target-registry-durable-execution.md)
-- [A1 acceptance](../docs/harvest-v0.1-a1-acceptance.md)
-- [A2 implementation scope](../docs/harvest-v0.1-a2-proxy-egress-global-quota.md)
-- [A2 acceptance](../docs/harvest-v0.1-a2-acceptance.md)
-- [A3 implementation scope](../docs/harvest-v0.1-a3-observation-change-stream-retention.md)
-- [A3 acceptance and recovery](../docs/harvest-v0.1-a3-acceptance.md)
-- [A4 implementation scope](../docs/harvest-v0.1-a4-operational-policy-persistence.md)
-- [A4 acceptance](../docs/harvest-v0.1-a4-acceptance.md)
-- [B1 implementation scope](../docs/harvest-v0.1-b1-core-web-acquisition.md)
-- [B1 acceptance](../docs/harvest-v0.1-b1-acceptance.md)
-- [B2 implementation scope](../docs/harvest-v0.1-b2-web-discovery-enrichment.md)
-- [B2 acceptance](../docs/harvest-v0.1-b2-acceptance.md)
-- [C Steam integration contract](../docs/harvest-v0.1-c-steam-provider.md)
-- [C acceptance](../docs/harvest-v0.1-c-acceptance.md)
-- [D operations and consumer contract](../docs/harvest-v0.1-d-operations-consumer-proof.md)
-- [D acceptance](../docs/harvest-v0.1-d-acceptance.md)
-- [Operations runbook](../docs/operations.md)
+The [V2 architecture](../docs/harvest-v2-architecture.md) defines system
+semantics. The [database contract](../contracts/database.md) identifies
+persistence boundaries. Follow the [development instructions](../docs/harvest-v2-development.md)
+for the native entry points.
