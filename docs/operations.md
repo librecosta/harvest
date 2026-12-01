@@ -68,6 +68,9 @@ policy before preparing plans. Window and daily quotas describe the measured
 or documented allowance for that upstream account.
 Use the separate `/internal/v2/management/network/status` endpoint for live
 node health and quota use.
+When the cached IANA RDAP bootstrap map lacks a suffix, the Worker reports
+`rdap_registry_missing` and releases the reserved allowance without sending a
+registry lookup. Admission waits remain deferred until the budget is available.
 
 For a database outage, restore database access and wait for Center readiness.
 Worker claims use fenced leases and durable submission receipts. For a

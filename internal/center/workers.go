@@ -198,8 +198,7 @@ func (a *api) submit(c fiber.Ctx) error {
 func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submission) error {
 	ctx, name := c.Context(), workerName(c)
 	if submitted.Requests < 0 || submitted.RetryAfterSeconds < 0 || submitted.LatencyMillis < 0 ||
-		submitted.Deferred && (submitted.Requests != 0 || submitted.Result.State != "" || len(submitted.Result.Sections) != 0) ||
-		!submitted.Deferred && submitted.Requests == 0 {
+		submitted.Deferred && (submitted.Requests != 0 || submitted.Result.State != "" || len(submitted.Result.Sections) != 0) {
 		return network.ErrInvalid
 	}
 	var grant network.Grant
@@ -216,6 +215,11 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 		return collection.ErrLeaseConflict
 	}
 	if submitted.Requests > grant.Requests {
+		return network.ErrInvalid
+	}
+	if submitted.Requests == 0 && !submitted.Deferred &&
+		(submitted.RetryAfterSeconds != 0 || submitted.LatencyMillis != 0 ||
+			!protocol.TerminalWithoutRequest(grant.Class, submitted.Result)) {
 		return network.ErrInvalid
 	}
 	settle := func(tx pgx.Tx) error {

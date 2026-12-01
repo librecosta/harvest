@@ -55,13 +55,14 @@ func (u *usageTotals) submission(a protocol.Assignment, result collectors.Result
 	}
 	retry = min(retry, math.MaxInt32)
 	var latency int64
+	deferred := u.requests == 0 && !protocol.TerminalWithoutRequest(a.Class, result)
 	if u.requests > 0 {
 		latency = min((u.latency / time.Duration(u.requests)).Milliseconds(), int64(a.Policy.TimeoutSeconds)*1000)
-	} else {
+	} else if deferred {
 		result = collectors.Result{}
 	}
 	return protocol.Submission{Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID,
-		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, Deferred: u.requests == 0}
+		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, Deferred: deferred}
 }
 
 func (r *runtime) collect(ctx context.Context, req collectors.Request, a protocol.Assignment) (protocol.Submission, bool) {

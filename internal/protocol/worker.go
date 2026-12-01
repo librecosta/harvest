@@ -85,6 +85,13 @@ type Submission struct {
 	Deferred          bool                  `json:"deferred"`
 }
 
+// TerminalWithoutRequest permits the RDAP bootstrap map to establish a terminal
+// source outcome without paying for a registry request. There is no registry
+// to contact when the public bootstrap map lacks the requested suffix.
+func TerminalWithoutRequest(class string, result collectors.Result) bool {
+	return class == collectors.RDAP && result.State == "failed" && result.Code == egress.ErrRegistryMissing.Error()
+}
+
 type Acknowledgement struct {
 	WorkID uuid.UUID `json:"work_id"`
 	Status string    `json:"status"`

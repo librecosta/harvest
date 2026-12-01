@@ -28,6 +28,21 @@ import (
 
 const fixtureName = "HARVEST_V2_TEST_WORKER"
 
+func TestRDAPMissingRegistryDoesNotWaitForQuota(t *testing.T) {
+	usage := &usageTotals{}
+	assignment := protocol.Assignment{Class: collectors.RDAP}
+	result := collectors.Result{State: "failed", Code: egress.ErrRegistryMissing.Error(), EgressRegion: "CN"}
+	terminal := usage.submission(assignment, result)
+	if terminal.Deferred || terminal.Requests != 0 || terminal.Result.Code != result.Code {
+		t.Fatalf("no-request terminal outcome: %+v", terminal)
+	}
+	result.Code = "network_quota_deferred"
+	waiting := usage.submission(assignment, result)
+	if !waiting.Deferred || waiting.Requests != 0 || waiting.Result.State != "" {
+		t.Fatalf("quota waiting must stay deferred: %+v", waiting)
+	}
+}
+
 func TestTwoNativeWorkersRetryReceiptsWithoutReplay(t *testing.T) {
 	type processState struct {
 		boot, work uuid.UUID
