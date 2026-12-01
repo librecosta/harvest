@@ -341,6 +341,50 @@ func (q *Queries) PruneResultPrefix(ctx context.Context, arg PruneResultPrefixPa
 	return items, nil
 }
 
+const recoverResultContent = `-- name: RecoverResultContent :one
+SELECT c.data FROM harvest_v2.result_contents c
+WHERE c.provider = $1 AND c.content_hash = $2
+  AND EXISTS (
+    SELECT FROM harvest_v2.source_members m
+    WHERE m.product_source_id = $3
+      AND (m.canonical_source_key = $4 OR (
+        c.provider = 'web' AND $5::text IN ('dns', 'rdap')
+        AND split_part(split_part(split_part(m.canonical_source_key, '://', 2), '/', 1), ':', 1) = $4::text
+      ))
+  )
+  AND (
+    EXISTS (SELECT FROM harvest_v2.current_results r
+      WHERE r.provider = c.provider AND r.content_hash = c.content_hash
+        AND r.source_key = $4 AND r.section = $5 AND r.condition_key = $6)
+    OR EXISTS (SELECT FROM harvest_v2.result_buffer r
+      WHERE r.provider = c.provider AND r.content_hash = c.content_hash
+        AND r.source_key = $4 AND r.section = $5 AND r.condition_key = $6)
+  )
+`
+
+type RecoverResultContentParams struct {
+	Provider     string
+	ContentHash  string
+	SourceID     uuid.UUID
+	SourceKey    string
+	Section      string
+	ConditionKey string
+}
+
+func (q *Queries) RecoverResultContent(ctx context.Context, arg RecoverResultContentParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, recoverResultContent,
+		arg.Provider,
+		arg.ContentHash,
+		arg.SourceID,
+		arg.SourceKey,
+		arg.Section,
+		arg.ConditionKey,
+	)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const resolveResultSource = `-- name: ResolveResultSource :one
 SELECT id FROM harvest_v2.product_sources
 WHERE product_key = $1 AND region = $2 AND provider = $3 AND revoked_at IS NULL

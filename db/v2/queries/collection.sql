@@ -49,6 +49,18 @@ SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
     count(*) FILTER (WHERE state = 'cancelled') AS cancelled
 FROM harvest_v2.run_items WHERE run_id = $1;
 
+-- name: CollectionRunReasons :many
+SELECT state, coalesce(reason, '')::text AS reason, count(*) AS count
+FROM harvest_v2.run_items WHERE run_id = $1
+GROUP BY state, reason ORDER BY state, reason;
+
+-- name: CollectionRunRequests :one
+SELECT count(*) AS grants, coalesce(sum(g.used), 0)::bigint AS used,
+    coalesce(sum(g.unused), 0)::bigint AS unused,
+    count(*) FILTER (WHERE g.settled_at IS NULL) AS unsettled
+FROM harvest_v2.run_items i JOIN harvest_v2.network_grants g ON g.work_id = i.id
+WHERE i.run_id = $1;
+
 -- name: PreparingCollectionRuns :many
 SELECT id, provider, kind FROM harvest_v2.collection_runs
 WHERE state = 'preparing' AND window_end > clock_timestamp()

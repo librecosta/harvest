@@ -217,6 +217,48 @@ func (q *Queries) LockProductSourceForSync(ctx context.Context, id uuid.UUID) (H
 	return i, err
 }
 
+const productSourceCoverage = `-- name: ProductSourceCoverage :many
+SELECT p.provider, count(DISTINCT p.id) AS active_registrations,
+    count(m.canonical_source_key) AS member_count,
+    count(DISTINCT m.canonical_source_key) AS distinct_source_count
+FROM harvest_v2.product_sources p
+LEFT JOIN harvest_v2.source_members m ON m.product_source_id = p.id
+WHERE p.enabled AND p.revoked_at IS NULL
+GROUP BY p.provider ORDER BY p.provider
+`
+
+type ProductSourceCoverageRow struct {
+	Provider            string
+	ActiveRegistrations int64
+	MemberCount         int64
+	DistinctSourceCount int64
+}
+
+func (q *Queries) ProductSourceCoverage(ctx context.Context) ([]ProductSourceCoverageRow, error) {
+	rows, err := q.db.Query(ctx, productSourceCoverage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProductSourceCoverageRow{}
+	for rows.Next() {
+		var i ProductSourceCoverageRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.ActiveRegistrations,
+			&i.MemberCount,
+			&i.DistinctSourceCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordProductSourceSyncFailure = `-- name: RecordProductSourceSyncFailure :exec
 UPDATE harvest_v2.product_sources
 SET last_sync_at = statement_timestamp(), last_sync_result = $1, sync_version = sync_version + 1

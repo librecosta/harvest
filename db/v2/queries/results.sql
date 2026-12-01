@@ -25,6 +25,26 @@ SELECT c.data FROM harvest_v2.current_results r
 JOIN harvest_v2.result_contents c USING (provider, content_hash)
 WHERE r.provider = $1 AND r.source_key = $2 AND r.section = $3 AND r.condition_key = $4;
 
+-- name: RecoverResultContent :one
+SELECT c.data FROM harvest_v2.result_contents c
+WHERE c.provider = sqlc.arg(provider) AND c.content_hash = sqlc.arg(content_hash)
+  AND EXISTS (
+    SELECT FROM harvest_v2.source_members m
+    WHERE m.product_source_id = sqlc.arg(source_id)
+      AND (m.canonical_source_key = sqlc.arg(source_key) OR (
+        c.provider = 'web' AND sqlc.arg(section)::text IN ('dns', 'rdap')
+        AND split_part(split_part(split_part(m.canonical_source_key, '://', 2), '/', 1), ':', 1) = sqlc.arg(source_key)::text
+      ))
+  )
+  AND (
+    EXISTS (SELECT FROM harvest_v2.current_results r
+      WHERE r.provider = c.provider AND r.content_hash = c.content_hash
+        AND r.source_key = sqlc.arg(source_key) AND r.section = sqlc.arg(section) AND r.condition_key = sqlc.arg(condition_key))
+    OR EXISTS (SELECT FROM harvest_v2.result_buffer r
+      WHERE r.provider = c.provider AND r.content_hash = c.content_hash
+        AND r.source_key = sqlc.arg(source_key) AND r.section = sqlc.arg(section) AND r.condition_key = sqlc.arg(condition_key))
+  );
+
 -- name: SaveCurrentResult :exec
 INSERT INTO harvest_v2.current_results
 (provider, source_key, section, condition_key, content_hash, observed_at, received_at, egress_region, position, egress_group)

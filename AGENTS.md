@@ -4,13 +4,16 @@ Harvest is a standalone Go acquisition service. The Center owns inventories,
 plans, leases, budget allocations and product results. Workers acquire sources
 through scoped egress and report to the Center over HTTP.
 
-Work only on `develop` and keep changes within this repository. Start with the
+Work only on `develop`. Start with the
 [architecture map](.agents/architecture.md), [development instructions](docs/harvest-v2-development.md)
 and [database contract](contracts/database.md). The [V2 architecture](docs/harvest-v2-architecture.md)
 records the business and protocol decisions.
 
 - Keep GoFurry, Admin and other product dependencies and databases outside
   Harvest. Products integrate through registered inventory and result APIs.
+- Coordinate explicitly requested product integration changes across the workspace
+  on each repository's `develop` branch. Verify Harvest, each affected regional
+  product database and the Admin gateway through their own service boundaries.
 - Read one explicit private YAML per process. Preserve independent operator,
   product and Worker credentials and bind each source credential to its
   approved origin. Keep secrets out of logs, CLI arguments and commits.

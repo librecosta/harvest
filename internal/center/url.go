@@ -18,6 +18,7 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 
 	management := app.Group("/internal/v2/management", authenticate(a.operators))
 	management.Get("/product-sources", a.listSources)
+	management.Get("/product-sources/coverage", a.sourceCoverage)
 	management.Post("/product-sources", a.registerSource)
 	management.Put("/product-sources/:id", a.updateSource)
 	management.Post("/product-sources/:id/revoke", a.revokeSource)
@@ -28,12 +29,14 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 	management.Post("/plans/:id/run", a.runPlan)
 	management.Get("/plans/:id/runs", a.listRuns)
 	management.Get("/runs/:id/capacity", a.runCapacity)
+	management.Get("/runs/:id/diagnostics", a.runDiagnostics)
 	management.Get("/runs/:id", a.getRun)
 	management.Get("/result-retention", a.retention)
 	management.Put("/result-retention", a.updateRetention)
 
 	management.Get("/catalog/steam", a.catalog)
 	management.Get("/network", a.networkConfig)
+	management.Get("/network/status", a.networkStatus)
 	management.Put("/network/workers", a.saveWorker)
 	management.Put("/network/nodes", a.saveNode)
 	management.Put("/network/policies", a.savePolicy)
@@ -46,5 +49,7 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 
 	publicResults := app.Group("/internal/v2/results", authenticate(a.products))
 	publicResults.Get("/:provider/snapshot", a.snapshot)
+	publicResults.Get("/:provider/content", a.resultContent)
 	publicResults.Get("/:provider", a.incremental)
+	app.Get("/internal/v2/discovery/steam/catalog", authenticate(a.products), a.catalog)
 }

@@ -38,8 +38,17 @@ func reply(c fiber.Ctx, status int, value any, err error) error {
 	case errors.Is(err, registry.ErrConflict), errors.Is(err, collection.ErrConflict), errors.Is(err, results.ErrConflict), errors.Is(err, network.ErrConflict):
 		return errorResponse(c, 409, "revision_or_identity_conflict")
 	case errors.Is(err, results.ErrSnapshotRequired):
-		return errorResponse(c, 410, "snapshot_required")
-	case errors.Is(err, registry.ErrNotFound), errors.Is(err, collection.ErrNotFound):
+		var detail *results.SnapshotRequired
+		if !errors.As(err, &detail) {
+			return errorResponse(c, 410, "snapshot_required")
+		}
+		return c.Status(410).JSON(struct {
+			Error           string `json:"error"`
+			Reason          string `json:"reason"`
+			RetainedThrough int64  `json:"retained_through"`
+			CurrentPosition int64  `json:"current_position"`
+		}{"snapshot_required", detail.Reason, detail.RetainedThrough, detail.CurrentPosition})
+	case errors.Is(err, registry.ErrNotFound), errors.Is(err, collection.ErrNotFound), errors.Is(err, results.ErrContentMissing):
 		return errorResponse(c, 404, "not_found")
 	default:
 		return errorResponse(c, 500, "internal_error")
@@ -191,6 +200,16 @@ func (a *api) snapshot(c fiber.Ctx) error {
 	}
 	page, err := a.results.Snapshot(c.Context(), source, c.Params("provider"), c.Query("page"), limit)
 	return reply(c, 200, page, err)
+}
+
+func (a *api) resultContent(c fiber.Ctx) error {
+	source, err := a.resultSource(c)
+	if err != nil {
+		return reply(c, 0, nil, err)
+	}
+	content, err := a.results.RecoverContent(c.Context(), source, c.Params("provider"),
+		c.Query("source_key"), c.Query("section"), c.Query("condition_key"), c.Query("content_hash"))
+	return reply(c, 200, content, err)
 }
 
 func (a *api) incremental(c fiber.Ctx) error {

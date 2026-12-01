@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,6 +160,13 @@ func TestNativeV2Center(t *testing.T) {
 		}, source.output, 201)
 	}
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	var coverage []sourceCoverage
+	request("GET", management+"/product-sources/coverage", ops, nil, &coverage, 200)
+	if !slices.ContainsFunc(coverage, func(row sourceCoverage) bool {
+		return row.Provider == "steam" && row.ActiveRegistrations >= 2 && row.MemberCount > row.DistinctSourceCount
+	}) {
+		t.Fatalf("inventory coverage omitted duplicated membership: %+v", coverage)
+	}
 
 	var plan collection.Plan
 	anchor := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
@@ -231,13 +240,32 @@ func TestNativeV2Center(t *testing.T) {
 		delta.Entries[0].ContentHash != delta.Entries[1].ContentHash {
 		t.Fatalf("expected a changed price and a lightweight confirmation: %+v", delta)
 	}
+	params := url.Values{
+		"source_key": {price.SourceKey}, "section": {"price"},
+		"condition_key": {price.ConditionKey}, "content_hash": {delta.Entries[1].ContentHash},
+	}
+	var recovered results.Content
+	request("GET", increment+"/content?"+params.Encode(), productTokenCN, nil, &recovered, 200)
+	if recovered.ContentHash != delta.Entries[1].ContentHash || !bytes.Contains(recovered.Data, []byte("cents")) {
+		t.Fatalf("unable to recover a bodyless confirmation: %+v", recovered)
+	}
+	request("GET", increment+"/content?"+params.Encode(), productTokenINTL, nil, nil, 404)
+	params.Set("section", "details")
+	request("GET", increment+"/content?"+params.Encode(), productTokenCN, nil, nil, 404)
 
 	cnInventory.Store(`{"app_ids":["1145360","bad-id"]}`)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
 	request("GET", deltaURL, productTokenCN, nil, &delta, 200)
 	cnInventory.Store(`{"app_ids":["1145360"]}`)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
-	request("GET", deltaURL, productTokenCN, nil, nil, 410)
+	var reset struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	request("GET", deltaURL, productTokenCN, nil, &reset, 410)
+	if reset.Error != "snapshot_required" || reset.Reason != "membership_changed" {
+		t.Fatalf("unexpected membership reset: %+v", reset)
+	}
 	var joined results.Page
 	request("GET", snapshots, productTokenCN, nil, &joined, 200)
 	if len(joined.Entries) != 1 || joined.Entries[0].SourceKey != "1145360" {

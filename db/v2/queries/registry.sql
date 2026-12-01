@@ -56,3 +56,12 @@ UPDATE harvest_v2.product_sources
 SET last_sync_at = statement_timestamp(), last_sync_result = sqlc.arg(result), sync_version = sync_version + 1
 WHERE id = sqlc.arg(id) AND revision = sqlc.arg(revision) AND sync_version = sqlc.arg(sync_version)
   AND enabled AND revoked_at IS NULL;
+
+-- name: ProductSourceCoverage :many
+SELECT p.provider, count(DISTINCT p.id) AS active_registrations,
+    count(m.canonical_source_key) AS member_count,
+    count(DISTINCT m.canonical_source_key) AS distinct_source_count
+FROM harvest_v2.product_sources p
+LEFT JOIN harvest_v2.source_members m ON m.product_source_id = p.id
+WHERE p.enabled AND p.revoked_at IS NULL
+GROUP BY p.provider ORDER BY p.provider;

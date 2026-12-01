@@ -57,18 +57,25 @@ the private management API. Investigate Provider inventory failures by
 checking the recorded outcome and last success time. Center uses the last
 complete list while the registration remains active. Keep application
 credentials and proxy secrets in their private configuration.
+Use the Admin gateway for routine management and its audit trail. Coverage
+distinguishes membership across registrations from distinct sources. Run
+diagnostics include grouped acquisition outcomes and lease budget settlement.
 
 Use `GET /internal/v2/management/network` to inspect Workers, node
 assignments, policies and shared accounts. Assign the same egress group to
 paths sharing an actual upstream limit. Configure the Worker and network
 policy before preparing plans. Window and daily quotas describe the measured
 or documented allowance for that upstream account.
+Use the separate `/internal/v2/management/network/status` endpoint for live
+node health and quota use.
 
 For a database outage, restore database access and wait for Center readiness.
 Worker claims use fenced leases and durable submission receipts. For a
 consumer outage, resume from its last persisted cursor. When Center returns
 410, obtain a fresh snapshot and apply the new cursor in the same transaction
-as the local result changes.
+as the local result changes. Product consumers record `history_expired` when a
+saved position falls below the retained boundary. Bodyless confirmations use
+the matching local content or the scoped product content lookup.
 
 For a migration or restore, verify the target and a restorable backup,
 stop Harvest writers, and apply the migration explicitly. If restoring a

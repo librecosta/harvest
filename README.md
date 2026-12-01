@@ -10,6 +10,8 @@ policies, acquisition state and result buffer.
   news and opt-in Catalog discovery.
 - Web covers HTTP and metadata, DNS, verified TLS and bounded discovery.
 - Product backends consume authenticated snapshots and incremental results.
+  The LibreCosta Admin gateway operates the same Center management API with
+  server-held credentials.
 
 ## Native development
 

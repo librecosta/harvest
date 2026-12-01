@@ -17,6 +17,7 @@ import (
 var (
 	ErrAccess           = errors.New("product source cannot read these results")
 	ErrSnapshotRequired = errors.New("result snapshot required")
+	ErrContentMissing   = errors.New("result content is no longer available")
 	ErrInvalid          = errors.New("invalid result request")
 )
 

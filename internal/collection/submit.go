@@ -226,7 +226,7 @@ func submission(req collectors.Request, result collectors.Result, region string)
 		}
 		effect := results.Effect{SourceKey: req.Key, Section: section.Kind, ConditionKey: condition,
 			EgressRegion: region, Data: section.Data, SemanticHash: section.SemanticHash, ObservedAt: section.ObservedAt, Partial: partial,
-			Confirm: req.Provider == "steam" && section.Kind == "price" || req.Provider == "web" && (section.Kind == "tls" || section.Kind == "dns"),
+			Confirm: confirmsFacts(req.Provider, section.Kind),
 			Sample:  req.Provider == "steam" && section.Kind == "players" || req.Provider == "web" && section.Kind == "http"}
 		effects = append(effects, effect)
 	}
@@ -238,6 +238,17 @@ func submission(req collectors.Request, result collectors.Result, region string)
 	})
 	data, err := json.Marshal(identity)
 	return effects, sha256.Sum256(data), err
+}
+
+func confirmsFacts(provider, section string) bool {
+	switch provider {
+	case "steam":
+		return section == "price" || section == "details" || section == "rich_details"
+	case "web":
+		return section == "tls" || section == "dns" || section == "html"
+	default:
+		return false
+	}
 }
 
 func resultCondition(req collectors.Request, section collectors.Section, region string) (string, error) {

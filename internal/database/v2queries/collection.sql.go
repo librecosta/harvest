@@ -231,6 +231,65 @@ func (q *Queries) CollectionRunProgress(ctx context.Context, runID uuid.UUID) (C
 	return i, err
 }
 
+const collectionRunReasons = `-- name: CollectionRunReasons :many
+SELECT state, coalesce(reason, '')::text AS reason, count(*) AS count
+FROM harvest_v2.run_items WHERE run_id = $1
+GROUP BY state, reason ORDER BY state, reason
+`
+
+type CollectionRunReasonsRow struct {
+	State  string
+	Reason string
+	Count  int64
+}
+
+func (q *Queries) CollectionRunReasons(ctx context.Context, runID uuid.UUID) ([]CollectionRunReasonsRow, error) {
+	rows, err := q.db.Query(ctx, collectionRunReasons, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CollectionRunReasonsRow{}
+	for rows.Next() {
+		var i CollectionRunReasonsRow
+		if err := rows.Scan(&i.State, &i.Reason, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const collectionRunRequests = `-- name: CollectionRunRequests :one
+SELECT count(*) AS grants, coalesce(sum(g.used), 0)::bigint AS used,
+    coalesce(sum(g.unused), 0)::bigint AS unused,
+    count(*) FILTER (WHERE g.settled_at IS NULL) AS unsettled
+FROM harvest_v2.run_items i JOIN harvest_v2.network_grants g ON g.work_id = i.id
+WHERE i.run_id = $1
+`
+
+type CollectionRunRequestsRow struct {
+	Grants    int64
+	Used      int64
+	Unused    int64
+	Unsettled int64
+}
+
+func (q *Queries) CollectionRunRequests(ctx context.Context, runID uuid.UUID) (CollectionRunRequestsRow, error) {
+	row := q.db.QueryRow(ctx, collectionRunRequests, runID)
+	var i CollectionRunRequestsRow
+	err := row.Scan(
+		&i.Grants,
+		&i.Used,
+		&i.Unused,
+		&i.Unsettled,
+	)
+	return i, err
+}
+
 const collectionSourcePage = `-- name: CollectionSourcePage :many
 SELECT DISTINCT canonical_source_key FROM harvest_v2.run_sources
 WHERE run_id = $1 AND canonical_source_key > $2 ORDER BY canonical_source_key LIMIT 256

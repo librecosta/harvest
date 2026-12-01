@@ -3,6 +3,8 @@ package results
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"uuid"
@@ -20,6 +22,65 @@ type Page struct {
 	Position      int64   `json:"position"`
 	Cursor        string  `json:"cursor"`
 	NextPage      string  `json:"next_page,omitempty"`
+}
+
+type SnapshotRequired struct {
+	Reason          string
+	RetainedThrough int64
+	CurrentPosition int64
+}
+
+func (e *SnapshotRequired) Error() string { return ErrSnapshotRequired.Error() }
+func (e *SnapshotRequired) Unwrap() error { return ErrSnapshotRequired }
+
+func checkCursor(cursor cursorState, sourceID uuid.UUID, provider string, version, floor, head int64) error {
+	var reason string
+	switch {
+	case cursor.SourceID != sourceID || cursor.Provider != provider:
+		reason = "registration_changed"
+	case cursor.Position < floor:
+		reason = "history_expired"
+	case cursor.Position > head:
+		reason = "position_invalid"
+	case cursor.MemberVersion != version:
+		reason = "membership_changed"
+	default:
+		return nil
+	}
+	return &SnapshotRequired{Reason: reason, RetainedThrough: floor, CurrentPosition: head}
+}
+
+type Content struct {
+	ContentHash string         `json:"content_hash"`
+	Data        jsontext.Value `json:"data"`
+}
+
+// RecoverContent returns a body for a confirmed result identified by its exact
+// source, section, condition and hash while it remains current or in retention.
+func (s *Service) RecoverContent(ctx context.Context, sourceID uuid.UUID, provider, key, section, condition, hash string) (Content, error) {
+	if len(key) == 0 || len(key) > 1024 || len(section) == 0 || len(section) > 64 ||
+		len(condition) > 2048 || len(hash) != 64 {
+		return Content{}, ErrInvalid
+	}
+	var digest [32]byte
+	if _, err := hex.Decode(digest[:], []byte(hash)); err != nil {
+		return Content{}, ErrInvalid
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Content{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := v2queries.New(tx)
+	if _, err := access(ctx, q, sourceID, provider); err != nil {
+		return Content{}, err
+	}
+	data, err := q.RecoverResultContent(ctx, v2queries.RecoverResultContentParams{SourceID: sourceID, Provider: provider,
+		SourceKey: key, Section: section, ConditionKey: condition, ContentHash: hash})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Content{}, ErrContentMissing
+	}
+	return Content{ContentHash: hash, Data: data}, err
 }
 
 type cursorState struct {
@@ -68,8 +129,8 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 	}
 	if pageToken == "" {
 		cursor = snapshotCursor{cursorState: cursorState{Provider: provider, SourceID: sourceID, MemberVersion: version, Position: head.Position}}
-	} else if cursor.MemberVersion != version || cursor.Position < head.RetainedThrough || cursor.Position > head.Position {
-		return Page{}, ErrSnapshotRequired
+	} else if err := checkCursor(cursor.cursorState, sourceID, provider, version, head.RetainedThrough, head.Position); err != nil {
+		return Page{}, err
 	}
 	rows, err := q.SnapshotResults(ctx, v2queries.SnapshotResultsParams{
 		SourceID: sourceID, Provider: provider, PageLimit: limit + 1,
@@ -127,8 +188,8 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 	if err != nil {
 		return Page{}, err
 	}
-	if cursor.SourceID != sourceID || cursor.Provider != provider || cursor.MemberVersion != version || cursor.Position < head.RetainedThrough || cursor.Position > head.Position {
-		return Page{}, ErrSnapshotRequired
+	if err := checkCursor(cursor, sourceID, provider, version, head.RetainedThrough, head.Position); err != nil {
+		return Page{}, err
 	}
 	rows, err := q.IncrementalResults(ctx, v2queries.IncrementalResultsParams{
 		SourceID: sourceID, Provider: provider, AfterPosition: cursor.Position, PageLimit: limit + 1,

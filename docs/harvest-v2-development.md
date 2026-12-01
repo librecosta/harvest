@@ -56,12 +56,25 @@ authenticated heartbeat. Stop foreground development processes with Ctrl+C.
 - `POST /internal/v2/management/plans/{id}/run` prepares the full active
   inventory for the plan's request conditions. List its runs at
   `GET /internal/v2/management/plans/{id}/runs`.
+- Check `GET /internal/v2/management/product-sources/coverage` for member and
+  distinct source counts, `GET /internal/v2/management/runs/{id}/diagnostics`
+  for bounded Work outcomes and reserved budget settlement, and
+  `GET /internal/v2/management/network/status` for live node and budget state.
+  Admin calls these routes from its authenticated server-side gateway.
 - Scope each product credential to `<product_key>/<region>`. Read
   `GET /internal/v2/results/{provider}/snapshot` and use `next_page` to
   finish pagination. Persist the returned `cursor` with local application of
   results. The maximum page size is 50. Poll
   `GET /internal/v2/results/{provider}?after=<cursor>`.
-  A 410 response calls for a fresh snapshot.
+  A 410 response calls for a fresh snapshot. Persist `history_expired` as a
+  history gap when a saved position was pruned. Membership or registration
+  changes require a new snapshot and identify their own reason.
+- A `confirmed` increment may omit its body. Match the local body by source,
+  section, condition and hash. If it is missing, query
+  `GET /internal/v2/results/{provider}/content` with `source_key`, `section`,
+  `condition_key` and `content_hash`. The lookup enforces current product
+  membership and can retrieve retained bodies. Keep the confirmation's
+  observation time when applying the recovered body.
 - Manage result buffer retention through `GET` and `PUT` on
   `/internal/v2/management/result-retention`. Center prunes expired entries
   in bounded batches while retaining current results with active owners.
@@ -78,7 +91,9 @@ and configure the `steam_web_api` policy and any applicable shared account.
 Each Run admits up to 64 pages of up to 64 AppIDs. A later Run resumes from
 the last committed continuation if the window or page limit stops the scan.
 Read discovered entries through `GET /internal/v2/management/catalog/steam`
-with `after` and `limit`. The standalone catalog never adds product members.
+with `after` and `limit`. Product credentials can list them through the
+read-only `GET /internal/v2/discovery/steam/catalog` using the same pagination.
+Product membership changes when the product's inventory reflects an intake.
 
 ## Verify the change
 
