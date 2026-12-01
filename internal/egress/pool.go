@@ -27,6 +27,7 @@ type transportKey struct {
 	endpoint, profile, namespace, capability string
 	fixture                                  bool
 	network                                  *FixtureNetwork
+	contextTimeout                           bool
 }
 
 type cachedTransport struct {
@@ -243,7 +244,7 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 		}
 		path = *direct
 	}
-	key := transportKey{path.ID, plan.Profile, namespace, capability, source.Fixture, source.FixtureNetwork}
+	key := transportKey{path.ID, plan.Profile, namespace, capability, source.Fixture, source.FixtureNetwork, source.ContextTimeout}
 	entry, ok := p.transports[key]
 	if !ok {
 		if len(p.transports) >= 256 {
@@ -253,7 +254,7 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 		if selected != nil {
 			target = selected.url
 		}
-		entry.transport = routeTransport(target, source.Fixture, source.FixtureNetwork)
+		entry.transport = routeTransport(target, source.Fixture, source.ContextTimeout, source.FixtureNetwork)
 	}
 	entry.used = now
 	p.transports[key] = entry

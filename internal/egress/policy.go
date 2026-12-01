@@ -77,6 +77,7 @@ type Source struct {
 	AllowDirect    bool
 	RequireRegion  bool
 	Replay         bool
+	ContextTimeout bool // Use the local worker's end-to-end request deadline.
 	MaxRequests    int32
 	MaxBodyBytes   int64
 	ContentTypes   []string

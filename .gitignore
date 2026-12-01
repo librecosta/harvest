@@ -44,3 +44,4 @@ go.work.sum
 /config.worker.yml
 
 /config.policy.yaml
+/config.v2.yaml

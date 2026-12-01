@@ -9,6 +9,14 @@ discovery data. The Steam Provider collects Storefront details, News and
 Current Players. Integration tests use disposable PostgreSQL and local
 network fixtures.
 
+## Harvest V2 development
+
+The reconstruction introduces a separate V2 Center for product inventories,
+whole-provider plans, and scoped result exchange. See
+[the architecture contract](docs/harvest-v2-architecture.md) and
+[the development commands](docs/harvest-v2-development.md). The workflows
+below describe the current V1 service.
+
 ## Container packaging
 
 Install Go 1.27.3 on the host PATH. Task sets `GOTOOLCHAIN=local` so a missing

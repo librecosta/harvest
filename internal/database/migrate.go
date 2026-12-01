@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -16,11 +18,20 @@ import (
 )
 
 func Migrate(ctx context.Context, cfg config.Database, action string, out io.Writer) error {
+	return migrate(ctx, cfg, action, out, db.Migrations, "public.goose_db_version", nil)
+}
+
+func migrate(ctx context.Context, cfg config.Database, action string, out io.Writer, sources fs.FS, versionTable string, check func(context.Context, *pgxpool.Pool) error) error {
 	pool, err := open(ctx, cfg, action == "status")
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	if check != nil {
+		if err := check(ctx, pool); err != nil {
+			return err
+		}
+	}
 
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
@@ -28,8 +39,8 @@ func Migrate(ctx context.Context, cfg config.Database, action string, out io.Wri
 	if err != nil {
 		return errors.New("cannot initialize migration lock")
 	}
-	const versionTable = "public.goose_db_version"
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, db.Migrations,
+
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, sources,
 		goose.WithTableName(versionTable),
 		goose.WithSessionLocker(locker), goose.WithSlog(slog.New(slog.DiscardHandler)))
 	if errors.Is(err, goose.ErrNoMigrations) {

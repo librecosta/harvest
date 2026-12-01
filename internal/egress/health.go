@@ -173,7 +173,7 @@ func diagnose(ctx context.Context, check string, endpoint *url.URL) string {
 	if check == "google_doh" {
 		req.Header.Set("Accept", "application/dns-message")
 	}
-	transport := routeTransport(endpoint, false, bootstrap)
+	transport := routeTransport(endpoint, false, false, bootstrap)
 	defer transport.CloseIdleConnections()
 	return diagnosticResult(transport, req, check)
 }

@@ -1,0 +1,354 @@
+package center
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/librecosta/harvest/internal/collection"
+	"github.com/librecosta/harvest/internal/collectors"
+	"github.com/librecosta/harvest/internal/config"
+	"github.com/librecosta/harvest/internal/database"
+	"github.com/librecosta/harvest/internal/registry"
+	"github.com/librecosta/harvest/internal/results"
+)
+
+var nativeConfig = flag.String("v2-config", "", "explicit disposable Harvest V2 Center configuration")
+
+func TestNativeV2Center(t *testing.T) {
+	if *nativeConfig == "" {
+		t.Skip("requires an explicitly migrated disposable PostgreSQL 18 database")
+	}
+	cfg, err := config.LoadV2Center(*nativeConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Database.Host != "127.0.0.1" || !strings.HasSuffix(cfg.Database.Name, "_native_test") ||
+		!strings.HasPrefix(cfg.HTTP.Listen, "127.0.0.1:") {
+		t.Fatal("native test requires a dedicated loopback *_native_test database and HTTP listener")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pool, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	const productTokenCN = "v2-local-test-cn-credential-0123456789"
+	const productTokenINTL = "v2-local-test-intl-credential-0123456789"
+	const sourceToken = "v2-local-test-source-credential-0123456789"
+	key := fmt.Sprintf("fixture-%x", time.Now().UnixNano())
+	cfg.Auth.Products = []config.V2Credential{{Name: key + "/cn", Token: productTokenCN}, {Name: key + "/intl", Token: productTokenINTL}}
+
+	ops := cfg.Auth.Operators[0].Token
+
+	var cnInventory atomic.Value
+	cnInventory.Store(`{"app_ids":["434000","1332010","1332010"]}`)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+sourceToken {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/cn":
+			_, _ = io.WriteString(w, cnInventory.Load().(string))
+		case "/intl":
+			_, _ = io.WriteString(w, `{"app_ids":["1332010","1145360"]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer upstream.Close()
+	cfg.Auth.SourceKeys = []config.V2Credential{{Name: "test-snapshot", Token: sourceToken, Origin: upstream.URL}}
+	appCtx, stop := context.WithCancel(ctx)
+	exit := make(chan error, 1)
+	go func() { exit <- Run(appCtx, cfg, slog.New(slog.DiscardHandler)) }()
+	defer func() {
+		stop()
+		select {
+		case err := <-exit:
+			if err != nil {
+				t.Errorf("Center exit: %v", err)
+			}
+		case <-time.After(12 * time.Second):
+			t.Error("Center did not shut down")
+		}
+	}()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	base := "http://" + cfg.HTTP.Listen
+	for {
+		probe, err := client.Get(base + "/readyz")
+		if err == nil {
+			probe.Body.Close()
+			if probe.StatusCode == 204 {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("Center did not become ready")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	request := func(method, path, token string, in, out any, expected int) {
+		t.Helper()
+		var body []byte
+		if in != nil {
+			body, err = json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != expected {
+			diagnostic, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, expected, diagnostic)
+		}
+		if out != nil {
+			if err := json.UnmarshalRead(resp.Body, out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const management = "/internal/v2/management"
+	const snapshots = "/internal/v2/results/steam/snapshot"
+	const increment = "/internal/v2/results/steam"
+	request("GET", management+"/plans", productTokenCN, nil, nil, 401)
+	var retention, updated results.Retention
+	request("GET", management+"/result-retention", ops, nil, &retention, 200)
+	request("PUT", management+"/result-retention", ops, results.Retention{Revision: retention.Revision, BufferDays: 7}, &updated, 200)
+	if updated.Revision != retention.Revision+1 || updated.BufferDays != 7 {
+		t.Fatalf("result retention update: %+v", updated)
+	}
+	request("PUT", management+"/result-retention", ops, retention, nil, 409)
+	var cn, intl registry.Source
+	for _, source := range []struct {
+		region string
+		output *registry.Source
+	}{{"cn", &cn}, {"intl", &intl}} {
+		request("POST", management+"/product-sources", ops, registry.Registration{
+			ProductKey: key, Region: source.region, Provider: "steam", Enabled: true,
+			Endpoint: upstream.URL + "/" + source.region, CredentialRef: "test-snapshot",
+		}, source.output, 201)
+	}
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+
+	var plan collection.Plan
+	anchor := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
+	request("POST", management+"/plans", ops, collection.PlanSpec{
+		Provider: "steam", Kind: "steam.details", Enabled: true,
+		Schedule: collection.ScheduleSpec{Type: collection.FixedInterval, TimeZone: "UTC", Anchor: anchor, IntervalSeconds: 3600},
+		Scopes:   []collection.Scope{{Language: "english", Market: "US"}},
+	}, &plan, 201)
+	runURL := management + "/plans/" + plan.ID.String() + "/run"
+	var first, repeated collection.Run
+	request("POST", runURL, ops, nil, &first, 202)
+	request("POST", runURL, ops, nil, &repeated, 202)
+	if first.ID != repeated.ID {
+		t.Fatal("manual requests did not reuse the active Run")
+	}
+	for first.State == "preparing" {
+		request("GET", management+"/runs/"+first.ID.String(), ops, nil, &first, 200)
+		if ctx.Err() != nil {
+			t.Fatal("Run preparation timed out")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if first.State != "running" || first.SourceCount != 3 || first.WorkCount != 3 {
+		t.Fatalf("unexpected deduplicated Run: %+v", first)
+	}
+
+	write := func(effects ...results.Effect) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := results.Record(ctx, tx, "steam", effects); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	details := func(id string) results.Effect {
+		return results.Effect{SourceKey: id, Section: "details", ConditionKey: "english/US", EgressRegion: "cn",
+			ObservedAt: now, Data: jsontext.Value(`{"title":"Fixture"}`)}
+	}
+	write(details("434000"), details("1332010"), details("1145360"))
+	var page, other, next results.Page
+	request("GET", snapshots+"?limit=1", productTokenCN, nil, &page, 200)
+	if len(page.Entries) != 1 || page.NextPage == "" {
+		t.Fatalf("first snapshot page: %+v", page)
+	}
+	request("GET", snapshots+"?limit=1&page="+page.NextPage, productTokenCN, nil, &next, 200)
+	if len(next.Entries) != 1 || next.NextPage != "" || next.Position != page.Position ||
+		page.Entries[0].SourceKey == next.Entries[0].SourceKey {
+		t.Fatalf("unexpected paged snapshot: %+v / %+v", page, next)
+	}
+	request("GET", snapshots, productTokenINTL, nil, &other, 200)
+	if len(other.Entries) != 2 || other.Entries[0].SourceKey != "1145360" {
+		t.Fatalf("INTL membership filter: %+v", other)
+	}
+	price := details("434000")
+	price.Section, price.Data, price.Confirm = "price", jsontext.Value(`{"cents":0}`), true
+	write(price)
+	price.ObservedAt = now.Add(time.Second)
+	write(price)
+	deltaURL := increment + "?after=" + page.Cursor
+	var delta results.Page
+	request("GET", deltaURL, productTokenCN, nil, &delta, 200)
+	if len(delta.Entries) != 2 || delta.Entries[0].Operation != "updated" ||
+		delta.Entries[1].Operation != "confirmed" || len(delta.Entries[1].Data) != 0 ||
+		delta.Entries[0].ContentHash != delta.Entries[1].ContentHash {
+		t.Fatalf("expected a changed price and a lightweight confirmation: %+v", delta)
+	}
+
+	cnInventory.Store(`{"app_ids":["1145360","bad-id"]}`)
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	request("GET", deltaURL, productTokenCN, nil, &delta, 200)
+	cnInventory.Store(`{"app_ids":["1145360"]}`)
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	request("GET", deltaURL, productTokenCN, nil, nil, 410)
+	var joined results.Page
+	request("GET", snapshots, productTokenCN, nil, &joined, 200)
+	if len(joined.Entries) != 1 || joined.Entries[0].SourceKey != "1145360" {
+		t.Fatalf("new member did not immediately see pre-existing current result: %+v", joined)
+	}
+	cnInventory.Store(`{"app_ids":[]}`)
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	var empty results.Page
+	request("GET", snapshots, productTokenCN, nil, &empty, 200)
+	if len(empty.Entries) != 0 {
+		t.Fatalf("authoritative empty inventory retained old members: %+v", empty)
+	}
+	pruned, err := results.New(pool).Prune(ctx, "steam", now.Add(time.Minute))
+	if err != nil || pruned < 5 {
+		t.Fatalf("expected at least 5 pruned results, got %d: %v", pruned, err)
+	}
+	_, err = results.New(pool).Incremental(ctx, intl.ID, "steam", other.Cursor, 10)
+	if !errors.Is(err, results.ErrSnapshotRequired) {
+		t.Fatalf("expired cursor returned %v", err)
+	}
+	request("POST", management+"/product-sources/"+cn.ID.String()+"/revoke", ops,
+		map[string]int64{"revision": cn.Revision}, nil, 200)
+	request("GET", snapshots, productTokenCN, nil, nil, 403)
+	request("GET", snapshots, productTokenINTL, nil, &other, 200)
+	if len(other.Entries) != 2 {
+		t.Fatalf("CN revoke or buffer pruning affected INTL current data: %+v", other)
+	}
+	request("POST", management+"/product-sources/"+intl.ID.String()+"/revoke", ops,
+		map[string]int64{"revision": intl.Revision}, nil, 200)
+	var replacement registry.Source
+	request("POST", management+"/product-sources", ops, registry.Registration{
+		ProductKey: key, Region: "intl", Provider: "steam", Enabled: true,
+		Endpoint: upstream.URL + "/intl", CredentialRef: "test-snapshot",
+	}, &replacement, 201)
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	var replacementPage results.Page
+	request("GET", snapshots, productTokenINTL, nil, &replacementPage, 200)
+	if replacement.ID == intl.ID || replacementPage.MemberVersion != other.MemberVersion {
+		t.Fatal("test needs a replacement registration with the same membership version")
+	}
+	request("GET", increment+"?after="+other.Cursor, productTokenINTL, nil, nil, 410)
+
+	scheduler := collection.New(pool, nil)
+	const worker = "fixture-worker"
+	detailWork, err := scheduler.Claim(ctx, worker, []string{"CN"}, 16, 30*time.Second)
+	if err != nil || len(detailWork) != 0 {
+		t.Fatalf("revoked source still supplied work to the frozen Run: %d, %v", len(detailWork), err)
+	}
+	var playersPlan collection.Plan
+	request("POST", management+"/plans", ops, collection.PlanSpec{
+		Provider: "steam", Kind: "steam.players", Enabled: true,
+		Schedule: collection.ScheduleSpec{
+			Type: collection.FixedInterval, TimeZone: "UTC",
+			Anchor: time.Now().UTC().Truncate(time.Hour).Add(-time.Hour), IntervalSeconds: 3600,
+		},
+		Scopes: []collection.Scope{{}},
+	}, &playersPlan, 201)
+	var playersRun collection.Run
+	request("POST", management+"/plans/"+playersPlan.ID.String()+"/run", ops, nil, &playersRun, 202)
+	for playersRun.State == "preparing" {
+		request("GET", management+"/runs/"+playersRun.ID.String(), ops, nil, &playersRun, 200)
+		time.Sleep(30 * time.Millisecond)
+	}
+	work, err := scheduler.Claim(ctx, worker, []string{"CN"}, 1, 30*time.Second)
+	if err != nil || len(work) != 1 || work[0].RunID != playersRun.ID {
+		t.Fatalf("claim Players: %+v, %v", work, err)
+	}
+	item := work[0]
+	collected, err := collectors.Collect(ctx, collectors.Request{
+		Provider: item.Provider, Kind: item.Kind, Key: item.CanonicalSourceKey, Scope: collectors.Scope(item.Scope),
+	}, playersFixture{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collected.EgressRegion = "cn"
+	token := item.LeaseToken
+	firstReceipt, err := scheduler.Submit(ctx, worker, "CN", token, collected)
+	if err != nil || firstReceipt.WorkState != "completed" {
+		t.Fatalf("accept Players: %+v, %v", firstReceipt, err)
+	}
+	replayReceipt, err := scheduler.Submit(ctx, worker, "CN", token, collected)
+	if err != nil || replayReceipt != firstReceipt {
+		t.Fatalf("replay Players: %+v, %v", replayReceipt, err)
+	}
+	token.LeaseGeneration++
+	if _, err := scheduler.Submit(ctx, worker, "CN", token, collected); !errors.Is(err, collection.ErrLeaseConflict) {
+		t.Fatalf("wrong generation accepted: %v", err)
+	}
+	var samples results.Page
+	request("GET", increment+"?after="+replacementPage.Cursor, productTokenINTL, nil, &samples, 200)
+	if len(samples.Entries) != 1 || samples.Entries[0].Operation != "sample" {
+		t.Fatalf("Players sample or replay count is incorrect: %+v", samples)
+	}
+	var observed struct {
+		PlayerCount *int64 `json:"player_count"`
+	}
+	if err := json.Unmarshal(samples.Entries[0].Data, &observed); err != nil ||
+		observed.PlayerCount == nil || *observed.PlayerCount != 0 {
+		t.Fatalf("Players sample did not preserve zero: %+v, %v", samples.Entries[0], err)
+	}
+}
+
+type playersFixture struct{}
+
+func (playersFixture) Do(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != "api.steampowered.com" || !strings.Contains(req.URL.Path, "/GetNumberOfCurrentPlayers/") {
+		return nil, errors.New("unexpected Provider request")
+	}
+	return &http.Response{
+		StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body:    io.NopCloser(strings.NewReader(`{"response":{"player_count":0,"result":1}}`)),
+		Request: req,
+	}, nil
+}

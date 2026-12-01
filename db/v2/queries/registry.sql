@@ -1,0 +1,58 @@
+-- name: InsertProductSource :one
+INSERT INTO harvest_v2.product_sources (id, product_key, region, provider, endpoint, credential_ref, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING *;
+
+-- name: ListProductSources :many
+SELECT * FROM harvest_v2.product_sources
+ORDER BY product_key, region, provider, id;
+
+-- name: GetProductSource :one
+SELECT * FROM harvest_v2.product_sources
+WHERE id = $1;
+
+-- name: UpdateProductSource :one
+UPDATE harvest_v2.product_sources
+SET endpoint = sqlc.arg(endpoint), credential_ref = sqlc.arg(credential_ref), enabled = sqlc.arg(enabled), revision = revision + 1
+WHERE id = sqlc.arg(id) AND revision = sqlc.arg(revision) AND revoked_at IS NULL
+RETURNING *;
+
+-- name: RevokeProductSource :one
+UPDATE harvest_v2.product_sources
+SET enabled = false, revoked_at = clock_timestamp(), revision = revision + 1
+WHERE id = sqlc.arg(id) AND revision = sqlc.arg(revision) AND revoked_at IS NULL
+RETURNING *;
+
+-- name: ListActiveProductSources :many
+SELECT * FROM harvest_v2.product_sources
+WHERE provider = $1 AND enabled AND revoked_at IS NULL
+ORDER BY id;
+
+-- name: LockProductSourceForSync :one
+SELECT * FROM harvest_v2.product_sources
+WHERE id = $1 AND enabled AND revoked_at IS NULL
+FOR UPDATE;
+
+-- name: RemoveMissingSourceMembers :execrows
+DELETE FROM harvest_v2.source_members
+WHERE product_source_id = sqlc.arg(source_id)
+  AND NOT (canonical_source_key = ANY (sqlc.arg(keys)::text[]));
+
+-- name: AddSourceMembers :execrows
+INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key)
+SELECT sqlc.arg(source_id)::uuid, unnest(sqlc.arg(keys)::text[])
+ON CONFLICT (product_source_id, canonical_source_key) DO NOTHING;
+
+-- name: RecordProductSourceSyncSuccess :exec
+UPDATE harvest_v2.product_sources
+SET member_version = member_version + sqlc.arg(member_version_delta)::bigint,
+    member_count = sqlc.arg(member_count),
+    last_sync_at = statement_timestamp(), last_success_at = statement_timestamp(),
+    last_sync_result = 'ok', sync_version = sync_version + 1
+WHERE id = sqlc.arg(id);
+
+-- name: RecordProductSourceSyncFailure :exec
+UPDATE harvest_v2.product_sources
+SET last_sync_at = statement_timestamp(), last_sync_result = sqlc.arg(result), sync_version = sync_version + 1
+WHERE id = sqlc.arg(id) AND revision = sqlc.arg(revision) AND sync_version = sqlc.arg(sync_version)
+  AND enabled AND revoked_at IS NULL;

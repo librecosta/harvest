@@ -204,7 +204,7 @@ func steamMediaCandidates[T any](raw jsontext.Value, limit int, decode func(json
 		if !valid || seen[id] {
 			continue
 		}
-		if len(out) == limit {
+		if limit > 0 && len(out) == limit {
 			return out, true
 		}
 		seen[id] = true
@@ -214,8 +214,9 @@ func steamMediaCandidates[T any](raw jsontext.Value, limit int, decode func(json
 }
 
 func steamMediaSegmentV2(t Task, d storefront.AppDetailsData, raw steamMediaSourceV2) Segment {
-	movies, moreMovies := steamMediaCandidates(raw.Movies, steamMovieLimit, decodeSteamMovieV2, func(v steamMovieV2) string { return v.ID })
-	shots, moreShots := steamMediaCandidates(raw.Screenshots, steamScreenshotLimit, decodeSteamScreenshotV2, func(v steamScreenshotV2) string { return v.ID })
+	movieLimit, shotLimit := steamMediaLimits(t.Offer.OutputSchema)
+	movies, moreMovies := steamMediaCandidates(raw.Movies, movieLimit, decodeSteamMovieV2, func(v steamMovieV2) string { return v.ID })
+	shots, moreShots := steamMediaCandidates(raw.Screenshots, shotLimit, decodeSteamScreenshotV2, func(v steamScreenshotV2) string { return v.ID })
 	truncated := moreMovies || moreShots
 	media := steamMediaV2{AppID: d.SteamAppID,
 		Images: &steamImagesV2{
@@ -289,7 +290,7 @@ func validSteamMediaLinks(format string, links ...string) bool {
 }
 
 func validSteamMediaItems[T any](values []T, limit int, fields func(T) (string, int, bool)) bool {
-	if values == nil || len(values) > limit {
+	if values == nil || (limit > 0 && len(values) > limit) {
 		return false
 	}
 	seen := make(map[string]bool, len(values))
@@ -304,21 +305,30 @@ func validSteamMediaItems[T any](values []T, limit int, fields func(T) (string, 
 	return true
 }
 
-func normalizeSteamMediaV2(appID uint32, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+func steamMediaLimits(schema int32) (movies, screenshots int) {
+	if schema >= 3 {
+		// Rich AppDetails is bounded by source and encoded segment bytes.
+		return 0, 0
+	}
+	return steamMovieLimit, steamScreenshotLimit
+}
+
+func normalizeSteamMediaV2(appID uint32, schema int32, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
 	v, err := ObservationObject[steamMediaV2](data)
 	if err != nil || state != "present" || v.AppID != appID || v.Images == nil || v.Truncated == nil {
 		return webData(false, v, nil)
 	}
 	image := *v.Images
+	movieLimit, shotLimit := steamMediaLimits(schema)
 	valid := (image != (steamImagesV2{}) || len(v.Movies) != 0 || len(v.Screenshots) != 0) &&
 		validSteamMediaLinks("", image.Header, image.Capsule, image.CapsuleV5, image.Background, image.BackgroundRaw) &&
-		validSteamMediaItems(v.Movies, steamMovieLimit, func(m steamMovieV2) (string, int, bool) {
+		validSteamMediaItems(v.Movies, movieLimit, func(m steamMovieV2) (string, int, bool) {
 			s := m.Sources
 			return m.ID, m.Order, steamMediaIDValid(m.ID, false) && validText(m.Name, 256) && s != (steamMovieSourcesV2{}) &&
 				validSteamMediaLinks("", m.Thumbnail) && validSteamMediaLinks(".mp4", s.MP4480, s.MP4Max) &&
 				validSteamMediaLinks(".webm", s.WebM480, s.WebMMax) && validSteamMediaLinks(".mpd", s.DASHAV1, s.DASHH264) &&
 				validSteamMediaLinks(".m3u8", s.HLSH264)
-		}) && validSteamMediaItems(v.Screenshots, steamScreenshotLimit, func(s steamScreenshotV2) (string, int, bool) {
+		}) && validSteamMediaItems(v.Screenshots, shotLimit, func(s steamScreenshotV2) (string, int, bool) {
 		return s.ID, s.Order, steamMediaIDValid(s.ID, true) && (s.Thumbnail != "" || s.Full != "") &&
 			validSteamMediaLinks("", s.Thumbnail, s.Full)
 	})

@@ -360,7 +360,7 @@ func normalizeSteamDetails(t Task, scope SegmentScope, state string, data jsonte
 		return webData(valid, v, nil)
 	default:
 		if t.Offer.OutputSchema >= 2 {
-			return normalizeSteamMediaV2(source.AppID, state, data)
+			return normalizeSteamMediaV2(source.AppID, t.Offer.OutputSchema, state, data)
 		}
 		v, err := ObservationObject[steamMedia](data)
 		valid := err == nil && state == "present" && v.steamSource == source && v.hasLinks() && v.Header == steamMediaURL(v.Header) &&

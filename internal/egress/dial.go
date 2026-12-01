@@ -190,20 +190,16 @@ func connectTunnel(ctx context.Context, dialer *net.Dialer, endpoint *url.URL, a
 
 const responseHeaderLimit = 16 << 10
 
-func routeTransport(endpoint *url.URL, fixture bool, options ...*FixtureNetwork) *http.Transport {
-	var network *FixtureNetwork
+func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *FixtureNetwork) *http.Transport {
 	var roots *x509.CertPool
-	if len(options) != 0 {
-		network = options[0]
-		if network != nil {
-			roots = network.RootCAs
-		}
+	if network != nil {
+		roots = network.RootCAs
 	}
 	// HTTP/1 permits a single accounted request without implicit HTTP/2
 	// stream replay. The guarded transport also disables HTTP/1 replay.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	return &http.Transport{
+	transport := &http.Transport{
 		Protocols: protocols,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			return connect(ctx, address, endpoint, fixture, network)
@@ -214,6 +210,11 @@ func routeTransport(endpoint *url.URL, fixture bool, options ...*FixtureNetwork)
 		ResponseHeaderTimeout: 3 * time.Second, MaxResponseHeaderBytes: responseHeaderLimit,
 		DisableCompression: true,
 	}
+	if contextTimeout {
+		transport.TLSHandshakeTimeout = 0
+		transport.ResponseHeaderTimeout = 0
+	}
+	return transport
 }
 
 func allowedHeader(k string) bool {

@@ -39,11 +39,12 @@ type Intent struct {
 }
 
 type Grant struct {
-	ID        uuid.UUID `json:"id"`
-	LeaseMS   int64     `json:"lease_ms"`
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
-	RetryMS   int64     `json:"retry_ms,omitempty"`
-	Endpoint  string    `json:"endpoint,omitempty"`
+	ID           uuid.UUID     `json:"id"`
+	LeaseMS      int64         `json:"lease_ms"`
+	ExpiresAt    time.Time     `json:"expires_at,omitzero"`
+	RetryMS      int64         `json:"retry_ms,omitempty"`
+	Endpoint     string        `json:"endpoint,omitempty"`
+	LocalTimeout time.Duration `json:"-"`
 }
 
 type Usage struct {
@@ -51,6 +52,7 @@ type Usage struct {
 	Bytes            int64          `json:"bytes"`
 	LatencyMS        int64          `json:"latency_ms"`
 	ThrottleSeconds  int32          `json:"throttle_seconds,omitempty"`
+	RetryAfter       time.Duration  `json:"-"`
 	RedirectDigest   string         `json:"redirect_digest,omitempty"`
 	BootstrapAttempt bool           `json:"bootstrap_attempt,omitempty"`
 	Bootstrap        jsontext.Value `json:"bootstrap,omitzero"`
@@ -311,6 +313,9 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 	// Keep TTL on the Worker's monotonic clock, measured from before the
 	// permit RPC, so response latency and clock skew cannot extend authority.
 	deadline := start.Add(time.Duration(grant.LeaseMS)*time.Millisecond - 100*time.Millisecond)
+	if s.source.ContextTimeout {
+		deadline = time.Now().Add(grant.LocalTimeout)
+	}
 	wire, cancel := context.WithDeadline(ctx, deadline)
 	var metadataBytes int64
 	var wireStarted time.Time
@@ -418,7 +423,9 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		_ = res.Body.Close()
 		usage := Usage{Outcome: outcome}
 		if outcome == "throttled" {
-			usage.ThrottleSeconds = retryAfterSeconds(res.Header.Get("Retry-After"))
+			header := res.Header.Get("Retry-After")
+			usage.ThrottleSeconds = retryAfterSeconds(header)
+			usage.RetryAfter = retryAfterDuration(header)
 		}
 		finish(usage, nil, true)
 		cleanup()
@@ -512,6 +519,16 @@ func retryAfterSeconds(value string) int32 {
 	}
 	if t, err := http.ParseTime(value); err == nil {
 		return int32(min(max(0, time.Until(t).Seconds()), 300))
+	}
+	return 0
+}
+
+func retryAfterDuration(value string) time.Duration {
+	if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return time.Duration(min(n, uint64((1<<63-1)/time.Second))) * time.Second
+	}
+	if t, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(t))
 	}
 	return 0
 }

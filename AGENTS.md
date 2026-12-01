@@ -2,7 +2,10 @@
 
 Work on `develop`. Harvest is an independent, single-module Go data
 acquisition engine. Start with the [architecture map](.agents/architecture.md)
-and the accepted [A1 baseline](docs/harvest-a1-architecture-engineering-baseline.md).
+and the accepted [A1 baseline](docs/harvest-a1-architecture-engineering-baseline.md) for V1.
+For the V2 reconstruction, start with the [V2 architecture contract](docs/harvest-v2-architecture.md)
+and the [V2 development entry point](docs/harvest-v2-development.md). Keep V2 development on its own database.
+The V1 execution and permit rules below apply to the legacy runtime.
 The design contracts remain in `docs/` and the runtime database rules are in
 [contracts/database.md](contracts/database.md).
 

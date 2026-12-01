@@ -78,12 +78,15 @@ tasks:
     desc: Generate pgx code from the committed SQL sources
     cmds:
       - go run {{.SQLC}} generate
+      - go run {{.SQLC}} -f sqlc.v2.yaml generate
 
   sql:check:
     desc: Check Goose migration syntax and compare generated pgx code
     cmds:
       - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/migrations validate
       - go run {{.SQLC}} diff
+      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/v2/migrations validate
+      - go run {{.SQLC}} -f sqlc.v2.yaml diff
 
   migrate:
     desc: Inspect or explicitly apply embedded migrations against the configured database

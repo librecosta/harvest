@@ -1,0 +1,23 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: db/v2/migrations
+    queries: db/v2/queries
+    gen:
+      go:
+        package: v2queries
+        out: internal/database/v2queries
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        overrides:
+          - db_type: uuid
+            go_type: uuid.UUID
+          - db_type: uuid
+            nullable: true
+            go_type: {import: uuid, type: UUID, pointer: true}
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: timestamptz
+            nullable: true
+            go_type: {import: time, type: Time, pointer: true}

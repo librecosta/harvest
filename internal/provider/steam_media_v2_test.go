@@ -97,7 +97,7 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 		v.Images.CapsuleV5 == "" || v.Images.Background == "" || v.Images.BackgroundRaw == "" {
 		t.Fatal("ordered screenshot and named image roles must be preserved")
 	}
-	normalized, semantic, err := normalizeSteamMediaV2(440, "present", seg.Data)
+	normalized, semantic, err := normalizeSteamMediaV2(440, 2, "present", seg.Data)
 	if err != nil || !bytes.Equal(normalized, semantic) || !bytes.Equal(normalized, seg.Data) {
 		t.Fatal("v2 media failed canonical server validation")
 	}
@@ -108,7 +108,7 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 		strings.Replace(string(seg.Data), "cdn.steamcontent.com", "cdn.steamcontent.com.evil.test", 1),
 		`{"app_id":440,"movies":["https://cdn.steamstatic.com/file.mp4"]}`,
 	} {
-		if _, _, err := normalizeSteamMediaV2(440, "present", []byte(changed)); err == nil {
+		if _, _, err := normalizeSteamMediaV2(440, 2, "present", []byte(changed)); err == nil {
 			t.Fatal("accepted a mismatched media payload")
 		}
 	}

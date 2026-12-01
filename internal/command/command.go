@@ -156,6 +156,6 @@ func rootCommand(registry *provider.Registry, logger *slog.Logger) *cobra.Comman
 			return err
 		},
 	})
-	root.AddCommand(serve, workerCmd, health, migrate, stop, policy)
+	root.AddCommand(serve, workerCmd, health, migrate, stop, policy, v2Command(&path, logger))
 	return root
 }
