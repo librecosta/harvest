@@ -20,10 +20,10 @@ import (
 	"uuid"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 func TestAssignmentDeadlineWithClockSkew(t *testing.T) {
@@ -48,16 +48,16 @@ func TestAdmissionCutoffDoesNotCancelAnActiveRequest(t *testing.T) {
 	pool := egress.NewPool(cfg.Egress)
 	defer pool.Close()
 	route := pool.Advertise(1)[0]
-	claim := protocol.Assignment{Group: "fixture", Class: collectors.WebHTTP, Requests: 2,
+	claim := protocol.Assignment{Group: "fixture", Class: provider.WebHTTP, Requests: 2,
 		Network: egress.Plan{Paths: []egress.Advertisement{route}},
 		Policy:  protocol.Policy{Requests: 120, WindowSeconds: 60, Burst: 2, Concurrency: 1, TimeoutSeconds: 120, MaxAttempts: 2}}
-	trip := collectors.RoundTrip{Class: claim.Class, PathID: route.ID, Method: http.MethodGet, Target: "https://example.org"}
+	trip := provider.RoundTrip{Class: claim.Class, PathID: route.ID, Method: http.MethodGet, Target: "https://example.org"}
 	now := time.Now()
 	claim.RequestUntil = now.Add(500 * time.Millisecond)
 	claim.ValidUntil = now.Add(150 * time.Second)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	execute := func(ctx context.Context, _ collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
+	execute := func(ctx context.Context, _ provider.Request, options provider.NetworkOptions) (provider.Result, error) {
 		finish, err := options.Admit(ctx, trip)
 		if err != nil {
 			t.Fatalf("first request could not start: %v", err)
@@ -65,29 +65,29 @@ func TestAdmissionCutoffDoesNotCancelAnActiveRequest(t *testing.T) {
 		if !sleepContext(ctx, time.Until(claim.RequestUntil.Add(20*time.Millisecond))) {
 			t.Fatal("admitted request was cancelled at the quota cutoff")
 		}
-		finish(collectors.Usage{Outcome: "success", Latency: 520 * time.Millisecond})
+		finish(provider.Usage{Outcome: "success", Latency: 520 * time.Millisecond})
 		if _, err := options.Admit(ctx, trip); !errors.Is(err, egress.ErrDeferred) {
 			t.Fatalf("second request unexpectedly admitted: %v", err)
 		}
-		return collectors.Result{State: "partial", Code: "network_quota_deferred", EgressRegion: "cn"}, nil
+		return provider.Result{State: "partial", Code: "network_quota_deferred", EgressRegion: "cn"}, nil
 	}
 	r := newRuntime(cfg, slog.New(slog.DiscardHandler), pool, execute)
 	r.authorizedUntil = now.Add(time.Minute)
 	key := rateKey{claim.Group, claim.Class}
 	r.rates.setup(key, claim.Policy)
 	r.rates.groups[key].tokens = 1
-	out, ok := r.collect(ctx, collectors.Request{}, claim)
+	out, ok := r.collect(ctx, provider.Request{}, claim)
 	if !ok || out.Deferred || !out.RequestWindowClosed || out.Requests != 1 || !out.RequestStarted.Before(claim.RequestUntil) ||
 		!out.RequestFinished.After(claim.RequestUntil) || out.FailureStage != "" {
 		t.Fatalf("incorrect cross-window accounting: %+v", out)
 	}
-	r.execute = func(ctx context.Context, _ collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
+	r.execute = func(ctx context.Context, _ provider.Request, options provider.NetworkOptions) (provider.Result, error) {
 		if _, err := options.Admit(ctx, trip); !errors.Is(err, egress.ErrDeferred) {
 			t.Fatalf("expired start window unexpectedly admitted: %v", err)
 		}
-		return collectors.Result{}, nil
+		return provider.Result{}, nil
 	}
-	out, ok = r.collect(ctx, collectors.Request{}, claim)
+	out, ok = r.collect(ctx, provider.Request{}, claim)
 	if !ok || !out.Deferred || !out.RequestWindowClosed || out.Requests != 0 || !out.RequestStarted.IsZero() {
 		t.Fatalf("waiting consumed an attempt: %+v", out)
 	}
@@ -97,8 +97,8 @@ const fixtureName = "HARVEST_V2_TEST_WORKER"
 
 func TestRDAPMissingRegistryDoesNotWaitForQuota(t *testing.T) {
 	usage := &usageTotals{}
-	assignment := protocol.Assignment{Class: collectors.RDAP}
-	result := collectors.Result{State: "failed", Code: egress.ErrRegistryMissing.Error(), EgressRegion: "CN"}
+	assignment := protocol.Assignment{Class: provider.RDAP}
+	result := provider.Result{State: "failed", Code: egress.ErrRegistryMissing.Error(), EgressRegion: "CN"}
 	terminal := usage.submission(assignment, result)
 	if terminal.Deferred || terminal.Requests != 0 || terminal.Result.Code != result.Code {
 		t.Fatalf("no-request terminal outcome: %+v", terminal)
@@ -221,7 +221,7 @@ func fixtureAssignment(now time.Time) protocol.Assignment {
 		Network: egress.Plan{Profile: "direct-cn", Mode: egress.Direct, Paths: []egress.Advertisement{{
 			Profile: "direct-cn", Mode: egress.Direct, ID: "direct", Kind: "direct", Region: region, State: "healthy", Capacity: 1,
 		}}},
-		Group: "cn", Class: collectors.SteamWebAPI, Requests: 2, ValidUntil: now.Add(6 * time.Second),
+		Group: "cn", Class: provider.SteamWebAPI, Requests: 2, ValidUntil: now.Add(6 * time.Second),
 		Policy: protocol.Policy{Requests: 100, WindowSeconds: 1, Burst: 1, Concurrency: 1,
 			TimeoutSeconds: 1, MaxAttempts: 2, CooldownSeconds: 8},
 	}
@@ -296,34 +296,34 @@ func TestWorkerProcessHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	count := 0
-	execute := func(ctx context.Context, req collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
+	execute := func(ctx context.Context, req provider.Request, options provider.NetworkOptions) (provider.Result, error) {
 		count++
 		if count != 1 {
 			t.Error("confirmed work was re-executed")
 		}
 		if barrier := os.Getenv(fixtureName + "_BARRIER"); barrier != "" {
 			if err := os.WriteFile(filepath.Join(barrier, cfg.Name), nil, 0600); err != nil {
-				return collectors.Result{}, err
+				return provider.Result{}, err
 			}
 			for {
 				entries, err := os.ReadDir(barrier)
 				if err != nil {
-					return collectors.Result{}, err
+					return provider.Result{}, err
 				}
 				if len(entries) == 2 {
 					break
 				}
 				if !sleepContext(ctx, 50*time.Millisecond) {
-					return collectors.Result{}, ctx.Err()
+					return provider.Result{}, ctx.Err()
 				}
 			}
 		}
-		finish, err := options.Admit(ctx, collectors.RoundTrip{Class: collectors.SteamWebAPI, PathID: "direct", Method: http.MethodGet, Target: req.Key})
+		finish, err := options.Admit(ctx, provider.RoundTrip{Class: provider.SteamWebAPI, PathID: "direct", Method: http.MethodGet, Target: req.Key})
 		if err != nil {
-			return collectors.Result{}, err
+			return provider.Result{}, err
 		}
-		finish(collectors.Usage{Outcome: "success", Latency: time.Millisecond})
-		result, err := collectors.Collect(ctx, req, playersFixture{})
+		finish(provider.Usage{Outcome: "success", Latency: time.Millisecond})
+		result, err := provider.Collect(ctx, req, playersFixture{})
 		result.EgressRegion = options.Plan.Paths[0].Region
 		return result, err
 	}
@@ -352,7 +352,7 @@ func TestWorkerLocalLimitsRespectCooldown(t *testing.T) {
 	if err := rate.loadStore(state, "local-test"); err != nil {
 		t.Fatal(err)
 	}
-	key := rateKey{group: "test", class: collectors.WebHTTP}
+	key := rateKey{group: "test", class: provider.WebHTTP}
 	policy := protocol.Policy{Requests: 100, WindowSeconds: 1, Burst: 1, Concurrency: 1}
 	rate.setup(key, policy)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -366,7 +366,7 @@ func TestWorkerLocalLimitsRespectCooldown(t *testing.T) {
 	if _, err := rate.reserve(saturated, key, "example.com"); !errors.Is(err, egress.ErrDeferred) {
 		t.Fatalf("inflight host and group did not block the next request, error %v", err)
 	}
-	done(collectors.Usage{Outcome: "throttled", RetryAfter: 10 * time.Second})
+	done(provider.Usage{Outcome: "throttled", RetryAfter: 10 * time.Second})
 	if _, err := rate.reserve(ctx, key, "different.example.com"); !errors.Is(err, egress.ErrDeferred) {
 		t.Fatalf("Retry-After did not block the group on another destination, error %v", err)
 	}
@@ -418,13 +418,13 @@ func TestWorkerPreservesObservationsAtGrantCutoff(t *testing.T) {
 	}}}
 	pool := egress.NewPool(cfg.Egress)
 	defer pool.Close()
-	execute := func(ctx context.Context, req collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
-		complete, err := options.Admit(ctx, collectors.RoundTrip{Class: collectors.SteamWebAPI, PathID: egress.Direct})
+	execute := func(ctx context.Context, req provider.Request, options provider.NetworkOptions) (provider.Result, error) {
+		complete, err := options.Admit(ctx, provider.RoundTrip{Class: provider.SteamWebAPI, PathID: egress.Direct})
 		if err != nil {
-			return collectors.Result{}, err
+			return provider.Result{}, err
 		}
-		complete(collectors.Usage{Outcome: "success"})
-		result, err := collectors.Collect(ctx, req, playersFixture{})
+		complete(provider.Usage{Outcome: "success"})
+		result, err := provider.Collect(ctx, req, playersFixture{})
 		result.EgressRegion = "cn"
 		<-ctx.Done()
 		return result, err
@@ -436,7 +436,7 @@ func TestWorkerPreservesObservationsAtGrantCutoff(t *testing.T) {
 	r.rates.setup(rateKey{assignment.Group, assignment.Class}, assignment.Policy)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	result, ok := r.collect(ctx, collectors.Request{Provider: "steam", Kind: "steam.players", Key: "440"}, assignment)
+	result, ok := r.collect(ctx, provider.Request{Provider: "steam", Kind: "steam.players", Key: "440"}, assignment)
 	if !ok || result.Result.State != "succeeded" || result.Requests != 1 {
 		t.Fatalf("grant cutoff discarded a completed operation: %+v", result)
 	}

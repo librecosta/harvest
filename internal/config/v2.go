@@ -10,6 +10,7 @@ import (
 )
 
 type V2Center struct {
+	Runtime  *Runtime `mapstructure:"runtime"`
 	HTTP     HTTP     `mapstructure:"http"`
 	Database Database `mapstructure:"database"`
 	Auth     V2Auth   `mapstructure:"auth"`
@@ -37,6 +38,9 @@ func LoadV2Center(path string) (V2Center, error) {
 		"database.tls_mode":        "verify-full",
 		"database.max_connections": 8,
 	}); err != nil {
+		return cfg, err
+	}
+	if err := cfg.Runtime.Validate(); err != nil {
 		return cfg, err
 	}
 	if err := validateCenterEndpoint(cfg.HTTP, cfg.Database); err != nil {

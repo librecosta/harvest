@@ -223,11 +223,11 @@ func parsePagePrefix(body []byte, contentType string, base *url.URL, signals web
 // MergeWebHTMLPrefix keeps prior fields which were outside this bounded read.
 // It is called under the result-head lock, after validating the fresh data.
 func MergeWebHTMLPrefix(fresh, previous jsontext.Value) (jsontext.Value, string, error) {
-	v, err := ObservationObject[pageEvidence](fresh)
+	v, err := ResultObject[pageEvidence](fresh)
 	if err != nil || v.MetadataScope == "" || len(previous) == 0 {
 		return fresh, "", err
 	}
-	old, err := ObservationObject[pageEvidence](previous)
+	old, err := ResultObject[pageEvidence](previous)
 	if err != nil {
 		return nil, "", err
 	}
@@ -274,12 +274,12 @@ func preserveWebMap(new, old map[string]string) map[string]string {
 }
 
 func WebHTMLPrefix(raw jsontext.Value) bool {
-	v, err := ObservationObject[pageEvidence](raw)
+	v, err := ResultObject[pageEvidence](raw)
 	return err == nil && v.MetadataScope == "prefix"
 }
 
 func WebHTMLBounded(raw jsontext.Value) bool {
-	v, err := ObservationObject[pageEvidence](raw)
+	v, err := ResultObject[pageEvidence](raw)
 	return err == nil && v.MetadataScope != ""
 }
 
@@ -404,8 +404,8 @@ func pageHash(v pageFacts) string {
 	return hashWeb(data)
 }
 
-func normalizeHTML(task Task, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[pageEvidence](value)
+func normalizeHTML(task SourceRequest, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[pageEvidence](value)
 	valid := err == nil && state == "present" && (v.MetadataScope == "" || v.MetadataScope == "head" || v.MetadataScope == "prefix") &&
 		validText(v.Title, 512) && validText(v.Description, 1024) &&
 		validText(v.Language, 35) && v.Canonical == pageURL(nil, v.Canonical) && v.Manifest == pageURL(nil, v.Manifest) &&

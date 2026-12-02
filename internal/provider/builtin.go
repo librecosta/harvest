@@ -11,10 +11,17 @@ import (
 	"golang.org/x/net/idna"
 )
 
-func Builtins() []Manifest {
-	return []Manifest{
-		SteamManifest(nil),
-		WebManifest(nil),
+// SourceNormalizer is shared by inventory and collection definitions.
+func SourceNormalizer(provider, resource string) func(string) (string, error) {
+	switch provider + "/" + resource {
+	case "steam/app":
+		return steamApp
+	case "web/domain":
+		return domain
+	case "web/origin":
+		return origin
+	default:
+		return nil
 	}
 }
 

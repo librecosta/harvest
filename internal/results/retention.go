@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 )
 
 type Retention struct {
@@ -21,7 +21,7 @@ type Retention struct {
 var ErrConflict = errors.New("result retention revision conflicts")
 
 func (s *Service) Retention(ctx context.Context) (Retention, error) {
-	row, err := v2queries.New(s.pool).GetResultRetention(ctx)
+	row, err := queries.New(s.pool).GetResultRetention(ctx)
 	return Retention(row), err
 }
 
@@ -31,7 +31,7 @@ func (s *Service) SaveRetention(ctx context.Context, policy Retention) (Retentio
 		policy.OrphanDays < 2 || policy.OrphanDays > 180 {
 		return Retention{}, ErrInvalid
 	}
-	row, err := v2queries.New(s.pool).SaveResultRetention(ctx, v2queries.SaveResultRetentionParams{
+	row, err := queries.New(s.pool).SaveResultRetention(ctx, queries.SaveResultRetentionParams{
 		Revision: policy.Revision, BufferDays: policy.BufferDays, RunDays: policy.RunDays,
 		WorkDays: policy.WorkDays, OrphanDays: policy.OrphanDays,
 	})
@@ -63,16 +63,16 @@ func (s *Service) PruneExpired(ctx context.Context, now time.Time, policy Retent
 func (s *Service) pruneOrphans(ctx context.Context, provider string, cutoff time.Time) (int, error) {
 	var removed int
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		q := v2queries.New(tx)
+		q := queries.New(tx)
 		if _, err := q.LockResultHead(ctx, provider); err != nil {
 			return err
 		}
-		hashes, err := q.PruneOrphanedCurrentResults(ctx, v2queries.PruneOrphanedCurrentResultsParams{Provider: provider, Cutoff: cutoff})
+		hashes, err := q.PruneOrphanedCurrentResults(ctx, queries.PruneOrphanedCurrentResultsParams{Provider: provider, Cutoff: cutoff})
 		if err != nil || len(hashes) == 0 {
 			return err
 		}
 		removed = len(hashes)
-		return q.DeleteUnreferencedResultContent(ctx, v2queries.DeleteUnreferencedResultContentParams{Provider: provider, Hashes: hashes})
+		return q.DeleteUnreferencedResultContent(ctx, queries.DeleteUnreferencedResultContentParams{Provider: provider, Hashes: hashes})
 	})
 	return removed, err
 }

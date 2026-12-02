@@ -5,7 +5,7 @@ import (
 	"io/fs"
 )
 
-//go:embed v2/migrations
+//go:embed migrations
 var files embed.FS
 
-var Migrations, _ = fs.Sub(files, "v2/migrations")
+var Migrations, _ = fs.Sub(files, "migrations")

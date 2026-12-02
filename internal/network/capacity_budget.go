@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 )
 
 // CapacityBudget describes one policy's current accounting limits. Readiness
@@ -28,14 +28,14 @@ func (s *Service) BudgetForCapacity(ctx context.Context, group, class string) (C
 	var result CapacityBudget
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		policy, err := q.LockNetworkPolicy(ctx, v2queries.LockNetworkPolicyParams{EgressGroup: group, Class: class})
+		policy, err := q.LockNetworkPolicy(ctx, queries.LockNetworkPolicyParams{EgressGroup: group, Class: class})
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !policy.Enabled {
 			return ErrUnavailable
 		}
 		if err != nil {
 			return err
 		}
-		var account v2queries.HarvestV2NetworkAccount
+		var account queries.HarvestV2NetworkAccount
 		if policy.AccountID != nil {
 			account, err = q.LockNetworkAccount(ctx, *policy.AccountID)
 			if err != nil {
@@ -52,10 +52,10 @@ func (s *Service) BudgetForCapacity(ctx context.Context, group, class string) (C
 	return result, err
 }
 
-func capacityBudget(ctx context.Context, q *v2queries.Queries, policy v2queries.HarvestV2NetworkPolicy,
-	account v2queries.HarvestV2NetworkAccount, now time.Time) (CapacityBudget, error) {
+func capacityBudget(ctx context.Context, q *queries.Queries, policy queries.HarvestV2NetworkPolicy,
+	account queries.HarvestV2NetworkAccount, now time.Time) (CapacityBudget, error) {
 	start, end := fixedWindow(now, policy.WindowSeconds)
-	usage, err := q.NetworkGroupUsage(ctx, v2queries.NetworkGroupUsageParams{EgressGroup: policy.EgressGroup, Class: policy.Class, AsOf: now, WindowStart: start})
+	usage, err := q.NetworkGroupUsage(ctx, queries.NetworkGroupUsageParams{EgressGroup: policy.EgressGroup, Class: policy.Class, AsOf: now, WindowStart: start})
 	if err != nil {
 		return CapacityBudget{}, err
 	}
@@ -80,7 +80,7 @@ func capacityBudget(ctx context.Context, q *v2queries.Queries, policy v2queries.
 	return result, nil
 }
 
-func accountCapacityLimit(ctx context.Context, q *v2queries.Queries, account v2queries.HarvestV2NetworkAccount, now time.Time) (CapacityLimit, error) {
+func accountCapacityLimit(ctx context.Context, q *queries.Queries, account queries.HarvestV2NetworkAccount, now time.Time) (CapacityLimit, error) {
 	limit := CapacityLimit{Requests: int64(account.Requests), Window: time.Duration(account.WindowSeconds) * time.Second, DailyRequests: int64(account.DailyLimit)}
 	for _, window := range []struct {
 		seconds, limit int32
@@ -91,7 +91,7 @@ func accountCapacityLimit(ctx context.Context, q *v2queries.Queries, account v2q
 			continue
 		}
 		start, end := fixedWindow(now, window.seconds)
-		used, err := q.NetworkAccountUsage(ctx, v2queries.NetworkAccountUsageParams{AccountID: &account.ID, WindowStart: start})
+		used, err := q.NetworkAccountUsage(ctx, queries.NetworkAccountUsageParams{AccountID: account.ID, WindowStart: start})
 		if err != nil {
 			return CapacityLimit{}, err
 		}

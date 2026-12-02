@@ -10,9 +10,9 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 type ReserveInput struct {
@@ -55,7 +55,7 @@ type Grant struct {
 	LatencyMillis     *int64               `json:"latency_millis,omitempty"`
 }
 
-func grantModel(row v2queries.HarvestV2NetworkGrant) (Grant, error) {
+func grantModel(row queries.HarvestV2NetworkGrant) (Grant, error) {
 	grant := Grant{ID: row.ID, WorkID: row.WorkID, LeaseID: row.LeaseID, Generation: row.Generation,
 		Worker: row.WorkerID, Boot: row.BootID, NodeID: row.NodeID, Region: row.Region, EgressSet: row.EgressSet, EgressGroup: row.EgressGroup,
 		Class: row.Class, Requests: int(row.Requests), Slots: int(row.Slots), ReservedAt: row.ReservedAt, ExpiresAt: row.ExpiresAt,
@@ -117,14 +117,14 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	if err != nil {
 		return Grant{}, err
 	}
-	policy, err := q.LockNetworkPolicy(ctx, v2queries.LockNetworkPolicyParams{EgressGroup: node.EgressGroup, Class: input.Class})
+	policy, err := q.LockNetworkPolicy(ctx, queries.LockNetworkPolicyParams{EgressGroup: node.EgressGroup, Class: input.Class})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !policy.Enabled {
 		return Grant{}, ErrUnavailable
 	}
 	if err != nil {
 		return Grant{}, err
 	}
-	var account v2queries.HarvestV2NetworkAccount
+	var account queries.HarvestV2NetworkAccount
 	if policy.AccountID != nil {
 		account, err = q.LockNetworkAccount(ctx, *policy.AccountID)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !account.Enabled {
@@ -157,7 +157,7 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	if err := verifySlots(ctx, q, input, worker, node, ad, now); err != nil {
 		return Grant{}, err
 	}
-	groupUsed, err := q.NetworkGroupUsage(ctx, v2queries.NetworkGroupUsageParams{EgressGroup: node.EgressGroup, Class: input.Class,
+	groupUsed, err := q.NetworkGroupUsage(ctx, queries.NetworkGroupUsageParams{EgressGroup: node.EgressGroup, Class: input.Class,
 		AsOf: now, WindowStart: start})
 	if err != nil {
 		return Grant{}, err
@@ -174,7 +174,7 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	if !requestUntil.After(now) || expires.Sub(now) < time.Second {
 		return Grant{}, ErrUnavailable
 	}
-	if err := q.InitWorkAttemptLimit(ctx, v2queries.InitWorkAttemptLimitParams{ID: work.ID, AttemptLimit: &policy.MaxAttempts}); err != nil {
+	if err := q.InitWorkAttemptLimit(ctx, queries.InitWorkAttemptLimitParams{ID: work.ID, AttemptLimit: &policy.MaxAttempts}); err != nil {
 		return Grant{}, err
 	}
 	policyJSON, err := json.Marshal(policyModel(policy))
@@ -185,7 +185,7 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	if err != nil {
 		return Grant{}, err
 	}
-	row, err := q.CreateNetworkGrant(ctx, v2queries.CreateNetworkGrantParams{ID: input.ID, WorkID: input.WorkID, LeaseID: input.LeaseID,
+	row, err := q.CreateNetworkGrant(ctx, queries.CreateNetworkGrantParams{ID: input.ID, WorkID: input.WorkID, LeaseID: input.LeaseID,
 		Generation: input.Generation, WorkerID: input.Worker, BootID: input.Boot, NodeID: node.ID, Region: node.Region, EgressSet: node.EgressSet,
 		EgressGroup: node.EgressGroup, Class: input.Class, AccountID: policy.AccountID, Requests: int32(input.Requests), Slots: int32(input.Slots),
 		Policy: policyJSON, Advertisement: adJSON, ReservedAt: now, ExpiresAt: expires, RequestUntil: &requestUntil})
@@ -195,22 +195,22 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	return grantModel(row)
 }
 
-func grantMatchesWork(input ReserveInput, work v2queries.LockWorkReceiptFenceRow) bool {
+func grantMatchesWork(input ReserveInput, work queries.LockWorkReceiptFenceRow) bool {
 	return work.State == "leased" && work.LeaseValid && work.LeaseID != nil && *work.LeaseID == input.LeaseID &&
 		work.LeaseOwner != nil && *work.LeaseOwner == input.Worker && work.LeaseGeneration == input.Generation &&
-		collectors.Class(work.Kind) == input.Class
+		provider.Class(work.Kind) == input.Class
 }
 
-func verifySlots(ctx context.Context, q *v2queries.Queries, input ReserveInput, worker v2queries.HarvestV2NetworkWorker,
-	node v2queries.HarvestV2NetworkNode, path egress.Advertisement, now time.Time) error {
-	workerUsed, err := q.NetworkWorkerSlots(ctx, v2queries.NetworkWorkerSlotsParams{WorkerID: worker.ID, AsOf: now})
+func verifySlots(ctx context.Context, q *queries.Queries, input ReserveInput, worker queries.HarvestV2NetworkWorker,
+	node queries.HarvestV2NetworkNode, path egress.Advertisement, now time.Time) error {
+	workerUsed, err := q.NetworkWorkerSlots(ctx, queries.NetworkWorkerSlotsParams{WorkerID: worker.ID, AsOf: now})
 	if err != nil {
 		return err
 	}
 	if workerUsed+int64(input.Slots) > int64(worker.MaxSlots) {
 		return ErrBudget
 	}
-	nodeUsed, err := q.NetworkNodeSlots(ctx, v2queries.NetworkNodeSlotsParams{NodeID: node.ID, AsOf: now})
+	nodeUsed, err := q.NetworkNodeSlots(ctx, queries.NetworkNodeSlotsParams{NodeID: node.ID, AsOf: now})
 	if err != nil {
 		return err
 	}
@@ -228,13 +228,13 @@ func advertisedSlots(path egress.Advertisement, active int64) int64 {
 	return max(0, capacity-max(active, int64(path.InFlight)))
 }
 
-func accountLimit(ctx context.Context, q *v2queries.Queries, account v2queries.HarvestV2NetworkAccount, now, expires time.Time, demand int) (time.Time, error) {
+func accountLimit(ctx context.Context, q *queries.Queries, account queries.HarvestV2NetworkAccount, now, expires time.Time, demand int) (time.Time, error) {
 	for _, window := range []struct{ seconds, limit int32 }{{account.WindowSeconds, account.Requests}, {86400, account.DailyLimit}} {
 		if window.limit == 0 {
 			continue
 		}
 		start, end := fixedWindow(now, window.seconds)
-		used, err := q.NetworkAccountUsage(ctx, v2queries.NetworkAccountUsageParams{AccountID: &account.ID, WindowStart: start})
+		used, err := q.NetworkAccountUsage(ctx, queries.NetworkAccountUsageParams{AccountID: account.ID, WindowStart: start})
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -330,7 +330,7 @@ func (s *Service) Settle(ctx context.Context, tx pgx.Tx, input SettleInput) (Gra
 	if len(diagnostics) == 0 {
 		diagnostics = []byte("{}")
 	}
-	row, err = q.FinishNetworkGrant(ctx, v2queries.FinishNetworkGrantParams{ID: row.ID, Used: &used, Unused: &unused,
+	row, err = q.FinishNetworkGrant(ctx, queries.FinishNetworkGrantParams{ID: row.ID, Used: &used, Unused: &unused,
 		RetryAfterSeconds: &retry, LatencyMillis: &input.LatencyMillis, Diagnostics: diagnostics})
 	if err != nil {
 		return Grant{}, err
@@ -343,12 +343,12 @@ func (s *Service) RecentLatency(ctx context.Context, group, class string, after 
 	if !label(group) || !validClass(class) || after.IsZero() {
 		return 0, ErrInvalid
 	}
-	millis, err := s.q.NetworkAverageLatency(ctx, v2queries.NetworkAverageLatencyParams{EgressGroup: group, Class: class, After: after})
+	millis, err := s.q.NetworkAverageLatency(ctx, queries.NetworkAverageLatencyParams{EgressGroup: group, Class: class, After: after})
 	return time.Duration(millis) * time.Millisecond, err
 }
 
-func applyCooldown(ctx context.Context, q *v2queries.Queries, row v2queries.HarvestV2NetworkGrant, retry time.Duration) error {
-	policy, err := q.LockNetworkPolicy(ctx, v2queries.LockNetworkPolicyParams{EgressGroup: row.EgressGroup, Class: row.Class})
+func applyCooldown(ctx context.Context, q *queries.Queries, row queries.HarvestV2NetworkGrant, retry time.Duration) error {
+	policy, err := q.LockNetworkPolicy(ctx, queries.LockNetworkPolicyParams{EgressGroup: row.EgressGroup, Class: row.Class})
 	if err != nil {
 		return err
 	}
@@ -357,11 +357,11 @@ func applyCooldown(ctx context.Context, q *v2queries.Queries, row v2queries.Harv
 		return err
 	}
 	until := now.Add(max(retry, time.Duration(policy.CooldownSeconds)*time.Second))
-	if err := q.ApplyNetworkPolicyCooldown(ctx, v2queries.ApplyNetworkPolicyCooldownParams{EgressGroup: row.EgressGroup, Class: row.Class, Until: until}); err != nil {
+	if err := q.ApplyNetworkPolicyCooldown(ctx, queries.ApplyNetworkPolicyCooldownParams{EgressGroup: row.EgressGroup, Class: row.Class, Until: until}); err != nil {
 		return err
 	}
 	if row.AccountID != nil {
-		return q.ApplyNetworkAccountCooldown(ctx, v2queries.ApplyNetworkAccountCooldownParams{ID: *row.AccountID, Until: until})
+		return q.ApplyNetworkAccountCooldown(ctx, queries.ApplyNetworkAccountCooldownParams{ID: *row.AccountID, Until: until})
 	}
 	return nil
 }

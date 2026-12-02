@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 var errLocalAdmissionDeadline = errors.Join(egress.ErrDeferred, context.DeadlineExceeded)
@@ -76,7 +76,7 @@ func (g *groupRate) rate() float64 {
 	return float64(g.policy.Requests) / float64(g.policy.WindowSeconds)
 }
 
-func (l *localRates) reserve(ctx context.Context, key rateKey, host string) (func(collectors.Usage), error) {
+func (l *localRates) reserve(ctx context.Context, key rateKey, host string) (func(provider.Usage), error) {
 	for ctx.Err() == nil {
 		l.mu.Lock()
 		g := l.groups[key]
@@ -94,7 +94,7 @@ func (l *localRates) reserve(ctx context.Context, key rateKey, host string) (fun
 				l.hosts[host] = struct{}{}
 			}
 			l.mu.Unlock()
-			return func(usage collectors.Usage) { l.complete(key, g, host, usage) }, nil
+			return func(usage provider.Usage) { l.complete(key, g, host, usage) }, nil
 		}
 		changed := l.changed
 		delay := time.Duration(0)
@@ -133,7 +133,7 @@ func waitForNetwork(ctx context.Context, changed <-chan struct{}, delay time.Dur
 	}
 }
 
-func (l *localRates) complete(key rateKey, g *groupRate, host string, usage collectors.Usage) {
+func (l *localRates) complete(key rateKey, g *groupRate, host string, usage provider.Usage) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	g.inFlight--
@@ -156,8 +156,8 @@ func (l *localRates) notify() {
 	l.changed = make(chan struct{})
 }
 
-func requestHost(trip collectors.RoundTrip) string {
-	if trip.Class != collectors.WebHTTP {
+func requestHost(trip provider.RoundTrip) string {
+	if trip.Class != provider.WebHTTP {
 		return ""
 	}
 	u, err := url.Parse(trip.Target)
@@ -167,7 +167,7 @@ func requestHost(trip collectors.RoundTrip) string {
 	return u.Hostname()
 }
 
-func usageCooldown(policy protocol.Policy, usage collectors.Usage) time.Duration {
+func usageCooldown(policy protocol.Policy, usage provider.Usage) time.Duration {
 	if usage.Outcome != "throttled" && usage.Outcome != "denied" {
 		return 0
 	}

@@ -2,8 +2,8 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"io"
 	"net/http"
 	"time"
@@ -13,22 +13,15 @@ import (
 	"github.com/librecosta/harvest/internal/egress"
 )
 
-// steamTransport borrows an Attempt's network client. Its method set deliberately
+// steamTransport borrows the scoped Worker client. Its method set deliberately
 // omits CloseIdleConnections: the Worker owns its shared transport pool.
 type steamTransport struct {
 	client   egress.Client
 	maxBytes int64
-	store    *map[string]steamStorePresence
-	validate func([]byte) bool
-	evidence *SteamEvidence
-	status   *int
 }
 
 func (t steamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	res, err := t.client.Do(r)
-	if res != nil && t.status != nil {
-		*t.status = res.StatusCode
-	}
 	if err != nil || res.StatusCode != http.StatusOK {
 		return res, err
 	}
@@ -37,37 +30,30 @@ func (t steamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	var observedAt time.Time
-	if t.evidence != nil {
-		observedAt = time.Now().UTC()
-	}
-	if !jsontext.Value(body).IsValid() || t.store != nil && json.Unmarshal(body, t.store) != nil || t.validate != nil && !t.validate(body) {
+	if !jsontext.Value(body).IsValid() {
 		return nil, errSteamJSON
 	}
-	if t.evidence != nil {
-		*t.evidence = SteamEvidence{Body: body, ObservedAt: observedAt}
-	}
-	// The guarded body has already returned its permit. The SDK still owns
+	// The guarded body has already released its request slot. The SDK still owns
 	// endpoint decoding and Storefront identity resolution.
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil
 }
 
-func newSteamClient(network egress.Client, maxBytes int64, store *map[string]steamStorePresence) (*steam.Client, error) {
-	return newSteamClientWithOptions(steamTransport{client: network, maxBytes: maxBytes, store: store})
-}
-
-func newSteamClientWithOptions(transport steamTransport, options ...steam.Option) (*steam.Client, error) {
+func newSteamClient(ctx context.Context, network egress.Client, maxBytes int64) (*steam.Client, error) {
 	client := &http.Client{
-		Transport: transport,
+		Transport: steamTransport{client: network, maxBytes: maxBytes},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	timeout := 2 * time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = max(time.Millisecond, time.Until(deadline))
+	}
 	opts := []steam.Option{
 		steam.WithHTTPClient(client),
-		steam.WithTimeout(15 * time.Second),
-		steam.WithMaxResponseBodyBytes(transport.maxBytes),
+		steam.WithTimeout(timeout),
+		steam.WithMaxResponseBodyBytes(maxBytes),
 		steam.WithProxySelector(nil),
 		steam.WithRetry(0),
 	}
@@ -76,5 +62,5 @@ func newSteamClientWithOptions(transport steamTransport, options ...steam.Option
 			Retry: &steam.TrafficRetryPolicy{Retry: 0, Backoff: steam.DefaultRetryBackoffConfig()},
 		}))
 	}
-	return steam.NewClient(append(opts, options...)...)
+	return steam.NewClient(opts...)
 }

@@ -14,13 +14,13 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 func TestNativeSourceRouting(t *testing.T) {
@@ -80,7 +80,7 @@ func TestNativeSourceRouting(t *testing.T) {
 		must(err)
 		_, err = a.network.SaveNode(ctx, network.NodeSpec{Worker: p.worker, Profile: "fixture-egress", PathID: egress.Direct, Region: p.region, EgressSet: p.set, EgressGroup: p.group, Enabled: true}, 0)
 		must(err)
-		for _, class := range []string{collectors.WebHTTP, collectors.SteamStorefront} {
+		for _, class := range []string{provider.WebHTTP, provider.SteamStorefront} {
 			_, err := a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: p.group, Class: class, WindowSeconds: 60, Requests: 120, Burst: 12, Concurrency: 1,
 				MaxAttempts: 2, TimeoutSeconds: 120, RetrySeconds: 1, CooldownSeconds: 20, Enabled: true}, 0)
 			must(err)
@@ -103,7 +103,7 @@ func TestNativeSourceRouting(t *testing.T) {
 		var result protocol.ResultsResponse
 		post(p, protocol.ResultsPath, protocol.ResultsRequest{Version: protocol.Version, BootID: p.boot, Results: []protocol.Submission{{
 			Lease: work.Work.LeaseToken, AllowanceID: work.AllowanceID, Requests: 1, LatencyMillis: 15, FailureStage: stage,
-			Result: collectors.Result{State: "failed", Code: code, EgressRegion: strings.ToLower(p.region)},
+			Result: provider.Result{State: "failed", Code: code, EgressRegion: strings.ToLower(p.region)},
 		}}}, &result)
 		if len(result.Receipts) != 1 || result.Receipts[0].Status != "accepted" {
 			t.Fatalf("settlement returned %+v", result)
@@ -142,11 +142,11 @@ func TestNativeSourceRouting(t *testing.T) {
 	if !grant.RequestUntil.Before(grant.ValidUntil) || grant.ValidUntil.Sub(grant.ValidFrom) < 120*time.Second {
 		t.Fatalf("quota cutoff constrained a valid 120-second policy: %+v", grant)
 	}
-	q := v2queries.New(pool)
+	q := queries.New(pool)
 	// Evaluate the next fixed window before the old grant settles. Its quota
 	// belongs to the previous window but its execution slot still counts.
-	usage, err := q.NetworkGroupUsage(ctx, v2queries.NetworkGroupUsageParams{EgressGroup: cn.group,
-		Class: collectors.WebHTTP, WindowStart: grant.RequestUntil, AsOf: grant.RequestUntil})
+	usage, err := q.NetworkGroupUsage(ctx, queries.NetworkGroupUsageParams{EgressGroup: cn.group,
+		Class: provider.WebHTTP, WindowStart: grant.RequestUntil, AsOf: grant.RequestUntil})
 	must(err)
 	if usage.Booked != 0 || usage.Active != 1 {
 		t.Fatalf("next-window quota or live concurrency miscounted: %+v", usage)
@@ -191,8 +191,8 @@ func TestNativeSourceRouting(t *testing.T) {
 	submitPage := func(p path, assignment protocol.Assignment) {
 		t.Helper()
 		work := assignment.Work
-		result, err := collectors.Collect(ctx, collectors.Request{Provider: work.Provider, Kind: work.Kind,
-			Key: work.CanonicalSourceKey, Scope: collectors.Scope(work.Scope)}, routingHTTPFixture{})
+		result, err := provider.Collect(ctx, provider.Request{Provider: work.Provider, Kind: work.Kind,
+			Key: work.CanonicalSourceKey, Scope: provider.Conditions(work.Scope)}, routingHTTPFixture{})
 		must(err)
 		if result.State != "succeeded" {
 			t.Fatalf("fixture page result: %+v", result)
@@ -258,8 +258,8 @@ func TestNativeSourceRouting(t *testing.T) {
 	must(pool.QueryRow(ctx, `SELECT
 		harvest_v2.source_route_rank('web',$1,'web.http','{}',$2),
 		harvest_v2.source_route_latency('web',$1,'web.http','{}',$2),
-		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '20 seconds'),
-		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '31 seconds')`,
+		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '20 seconds',4),
+		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '31 seconds',4)`,
 		preferenceSource, cn.group, us.group).Scan(&rank, &latency, &youngFallback, &agedFallback))
 	if rank != 0 || latency != 3 || youngFallback || !agedFallback {
 		t.Fatalf("weekly routing preference: rank=%d latency=%d fallback=%t/%t", rank, latency, youngFallback, agedFallback)
@@ -274,7 +274,7 @@ func TestNativeSourceRouting(t *testing.T) {
 		t.Fatalf("known source did not prefer CN: %+v", next)
 	}
 	var busyFallback bool
-	must(pool.QueryRow(ctx, `SELECT harvest_v2.route_allows_work('web',$1,'web.http','{}',$2,'web_http',statement_timestamp())`,
+	must(pool.QueryRow(ctx, `SELECT harvest_v2.route_allows_work('web',$1,'web.http','{}',$2,'web_http',statement_timestamp(),4)`,
 		preferenceSource, us.group).Scan(&busyFallback))
 	if !busyFallback {
 		t.Fatal("preferred route with no free slot blocked a healthy alternative")

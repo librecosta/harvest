@@ -1,34 +1,21 @@
-# Architecture
+# Harvest architecture
 
-Harvest runs one Go binary as a Center or Worker. Each process reads its
-explicit YAML. PostgreSQL 18 holds Center state. Workers carry local egress
-and Provider credentials and use authenticated, private HTTP to reach Center.
+Center reads inventories, freezes scope, schedules work and serves authorized
+results. Workers heartbeat, claim work, acquire evidence through a scoped
+egress session and submit receipts. PostgreSQL owns Center state. Product
+databases own editorial data and long-term business projections.
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/harvest`, `internal/command`, `internal/config` | Normal process commands, lifecycle and typed startup configuration |
-| `internal/center` | Fiber routes, role-separated authentication, scheduling and retention loops |
-| `internal/registry` | Registered product inventories, Provider canonicalization and atomic member replacement |
-| `internal/collection` | Plans, Run windows, deduplicated Work, lease fencing and receipts |
-| `internal/network` | Nodes, egress-group ownership, request classes, quota allocation and capacity estimates |
-| `internal/worker`, `internal/collectors` | Polling, bounded execution, request validation and Provider adaptation |
-| `internal/provider`, `internal/egress` | Steam/Web parsing, validated upstream routing and response bounds |
-| `internal/results` | Current evidence, samples, snapshots, incremental cursors and retention |
-| `db/v2/migrations`, `db/v2/queries`, `internal/database/v2queries` | Goose schema, sqlc input and generated bindings |
+| `cmd/harvest`, `internal/command`, `internal/config` | CLI, lifecycle and YAML |
+| `internal/center/url.go`, `internal/protocol` | Management, product and Worker HTTP |
+| `internal/registry` | Inventory synchronization and membership |
+| `internal/collection` | Plans, Runs, shared Work, leases and receipts |
+| `internal/network` | Egress ownership, grants, route readiness and capacity |
+| `internal/worker`, `internal/provider`, `internal/egress` | Worker and typed Steam/Web operations, admission and transport |
+| `internal/results` | Current results, bounded buffer, snapshots and cursors |
+| `db/migrations`, `db/queries`, `internal/database/queries` | Goose, SQL inputs and generated bindings |
 
-Center synchronizes complete inventories per Provider outside database
-transactions. A successful request atomically replaces its source's members
-at the expected revision. Failed or invalid snapshots preserve the last
-successful membership. Run preparation freezes shared work across active
-members and includes explicit request conditions.
-
-Workers apply request-class limits for the effective egress group. The Center
-owns any shared account allocations. Claims and receipts use lease and
-generation fences. Result writes serialize position assignment on the
-Provider head and commit with accepted Work. Product readers use membership
-and registration-bound cursors in consistent database snapshots.
-
-The [V2 architecture](../docs/harvest-v2-architecture.md) defines system
-semantics. The [database contract](../contracts/database.md) identifies
-persistence boundaries. Follow the [development instructions](../docs/harvest-v2-development.md)
-for the native entry points.
+See [execution and results](../docs/harvest-v2-architecture.md),
+[product requests](../docs/harvest-v2-on-demand.md) and
+[operations](../docs/operations.md).

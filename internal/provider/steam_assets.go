@@ -17,7 +17,6 @@ import (
 
 const (
 	SteamAssets         = "steam.assets"
-	SteamAssetsKey      = SteamAssets + ":1:1:steam_assets_v1"
 	steamBrowsePath     = "/IStoreBrowseService/GetItems/v1/"
 	steamBrowseMaxBytes = 512 << 10
 	steamBrowseSurface  = "store_browse"
@@ -25,22 +24,14 @@ const (
 	steamAssetsEmpty    = "store_assets_empty"
 )
 
-// StoreBrowseProof is a Worker-only diagnostic without response content or credentials.
-type StoreBrowseProof struct {
-	LibraryLogoSlots                                                        []string
-	HTTPStatus, ResponseBytes, Success, ItemCount, AssetCount, SegmentBytes int
-	StoreItems, MatchingApp, Application, Visible, AssetsPresent            bool
-	Elapsed                                                                 time.Duration
-}
-
-func steamAssetsCapability(fixture *egress.FixtureNetwork) Capability {
-	return Capability{
-		Offer: Offer{SteamAssets, 1, 1, "steam_assets_v1"}, Resource: "app", MinInterval: 6 * time.Hour, Timeout: 20 * time.Second,
+func steamAssetsOperation() Operation {
+	return Operation{
+		Kind: SteamAssets, Class: SteamWebAPI, NormalizeSource: steamApp,
 		NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamAssets,
 		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamAPI},
-			FixedPath: steamBrowsePath, MaxRequests: 1, MaxBodyBytes: steamBrowseMaxBytes, ContentTypes: []string{"application/json", "text/json"}, FixtureNetwork: fixture},
-		Observation: &ObservationPolicy{Source: "steam", MaxDataBytes: steamSegmentBytes, MaxSegmentBytes: steamSegmentBytes,
-			Scopes: func(t Task) []SegmentScope { return []SegmentScope{steamScope(t, "assets")} }, NormalizeScopedData: normalizeSteamAssets,
+			FixedPath: steamBrowsePath, MaxRequests: 1, MaxBodyBytes: steamBrowseMaxBytes, ContentTypes: []string{"application/json", "text/json"}},
+		Policy: &ResultPolicy{MaxDataBytes: steamSegmentBytes,
+			Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "assets")} }, NormalizeScopedData: normalizeSteamAssets,
 			EmptyEvidence: steamAssetsEmpty,
 			DiagnosticEvidence: append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect",
 				"steam_unavailable", "upstream_unavailable", "upstream_blocked"),
@@ -103,21 +94,14 @@ type steamAssetSet struct {
 	Truncated bool         `json:"truncated"`
 }
 
-func acquireSteamAssets(ctx context.Context, t Task, network egress.Client) Result {
-	proof := &StoreBrowseProof{}
-	start := time.Now()
-	finish := func(r Result) Result {
-		proof.Elapsed = time.Since(start)
-		r.StoreBrowse = proof
-		return r
-	}
-	fail := func(code string) Result { return finish(steamFailed(t, code, "assets")) }
+func acquireSteamAssets(ctx context.Context, t SourceRequest, network egress.Client) Result {
+	fail := func(code string) Result { return steamFailed(t, code, "assets") }
 	appID := steamAppID(t)
 	request, ok := steamAssetsRequest(appID, t.Params)
 	if !ok {
-		return finish(Result{State: "failed", Code: "invalid_payload"})
+		return Result{State: "failed", Code: "invalid_payload"}
 	}
-	sdk, err := newSteamClientWithOptions(steamTransport{client: network, maxBytes: steamBrowseMaxBytes, status: &proof.HTTPStatus})
+	sdk, err := newSteamClient(ctx, network, steamBrowseMaxBytes)
 	if err != nil {
 		return fail("policy_denied")
 	}
@@ -127,7 +111,6 @@ func acquireSteamAssets(ctx context.Context, t Task, network egress.Client) Resu
 	if err != nil {
 		return fail(steamError(err))
 	}
-	proof.ResponseBytes = len(body)
 	var envelope struct {
 		Response *struct {
 			Items *[]steamBrowseItem `json:"store_items"`
@@ -140,7 +123,6 @@ func acquireSteamAssets(ctx context.Context, t Task, network egress.Client) Resu
 		return fail("source_incomplete")
 	}
 	items := *envelope.Response.Items
-	proof.StoreItems, proof.ItemCount = true, len(items)
 	if len(items) == 0 {
 		return fail("steam_unavailable")
 	}
@@ -148,36 +130,25 @@ func acquireSteamAssets(ctx context.Context, t Task, network egress.Client) Resu
 		return fail("source_invalid")
 	}
 	item := items[0]
-	if item.Success != nil {
-		proof.Success = *item.Success
-	}
-	proof.Application = item.ItemType != nil && *item.ItemType == 0
-	proof.MatchingApp = (item.AppID != nil || item.ID != nil) &&
+	application := item.ItemType != nil && *item.ItemType == 0
+	matchingApp := (item.AppID != nil || item.ID != nil) &&
 		(item.AppID == nil || *item.AppID == appID) && (item.ID == nil || *item.ID == appID)
-	proof.Visible = item.Visible != nil && *item.Visible
-	proof.AssetsPresent = item.Assets != nil
-	if !proof.Application || !proof.MatchingApp {
+	if !application || !matchingApp {
 		return fail("source_invalid")
 	}
-	if proof.Success != 1 || item.Visible != nil && !*item.Visible {
+	if item.Success == nil || *item.Success != 1 || item.Visible != nil && !*item.Visible {
 		return fail("steam_unavailable")
 	}
 	if item.Assets == nil {
 		return fail("source_incomplete")
 	}
-	for _, slot := range []string{"library_logo", "logo", "library_logo_2x", "logo_2x"} {
-		if raw, present := item.Assets[slot]; present && string(raw) != "null" && string(raw) != `""` {
-			proof.LibraryLogoSlots = append(proof.LibraryLogoSlots, slot)
-		}
-	}
-
 	rows, rejected := projectSteamAssets(appID, t.Scope.Locale, item.Assets, observedAt)
-	var seg Segment
+	var seg Section
 	switch {
 	case len(rows) != 0:
 		seg = steamSegment(t, "assets", "", nil)
 		seg.State = "present"
-	case len(item.Assets) == 0 && proof.Visible:
+	case len(item.Assets) == 0 && item.Visible != nil && *item.Visible:
 		seg = steamSegment(t, "assets", steamAssetsEmpty, nil)
 		seg.State, seg.Evidence = "confirmed_empty", steamAssetsEmpty
 	case rejected:
@@ -186,11 +157,11 @@ func acquireSteamAssets(ctx context.Context, t Task, network egress.Client) Resu
 		return fail("source_incomplete")
 	}
 	seg.ObservedAt = observedAt
-	seg, proof.AssetCount, proof.SegmentBytes = fitSteamAssets(seg, appID, rows)
-	if proof.SegmentBytes == 0 {
+	seg, _, wireBytes := fitSteamAssets(seg, appID, rows)
+	if wireBytes == 0 {
 		return fail("source_invalid")
 	}
-	return finish(steamResult("", seg))
+	return steamResult("", seg)
 }
 
 func steamAssetID(appID uint32, slot, locale, link string) string {
@@ -199,7 +170,7 @@ func steamAssetID(appID uint32, slot, locale, link string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func fitSteamAssets(seg Segment, appID uint32, rows []steamAsset) (Segment, int, int) {
+func fitSteamAssets(seg Section, appID uint32, rows []steamAsset) (Section, int, int) {
 	set := steamAssetSet{AppID: appID, Assets: make([]steamAsset, 0, min(len(rows), steamAssetsLimit)), Truncated: len(rows) > steamAssetsLimit}
 	for _, row := range rows {
 		if len(set.Assets) == steamAssetsLimit {
@@ -232,8 +203,8 @@ func fitSteamAssets(seg Segment, appID uint32, rows []steamAsset) (Segment, int,
 	return seg, len(set.Assets), len(wire)
 }
 
-func normalizeSteamAssets(t Task, scope SegmentScope, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[steamAssetSet](data)
+func normalizeSteamAssets(t SourceRequest, scope SectionScope, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[steamAssetSet](data)
 	if err != nil || v.Assets == nil || v.AppID != steamAppID(t) || len(v.Assets) > steamAssetsLimit ||
 		(state == "present" && len(v.Assets) == 0) || (state == "confirmed_empty" && (len(v.Assets) != 0 || v.Truncated)) ||
 		(state != "present" && state != "confirmed_empty") {
@@ -250,7 +221,7 @@ func normalizeSteamAssets(t Task, scope SegmentScope, state string, data jsontex
 		slot := steamAssetSlots[index]
 		link, digest := validateSteamAssetURL(row.URL, v.AppID, slot.family == "community")
 		if !slot.hasSlot(row.Slot) || link == "" || row.URL != link || row.Digest != digest ||
-			row.Family != slot.family || row.Source != steamBrowseSurface || row.Locale != scope.Locale ||
+			row.Family != slot.family || row.Source != steamBrowseSurface || row.Locale != t.Scope.Locale ||
 			row.ID != steamAssetID(v.AppID, row.Slot, row.Locale, row.URL) ||
 			row.ObservedAt.Year() < 1970 || row.ObservedAt.Year() > 9999 || row.ObservedAt.UTC() != row.ObservedAt ||
 			row.ObservedAt != v.Assets[0].ObservedAt {

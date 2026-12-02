@@ -6,8 +6,8 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 type runCapacityResponse struct {
@@ -32,22 +32,22 @@ func (a *api) runCapacity(c fiber.Ctx) error {
 	if err != nil {
 		return reply(c, 0, nil, err)
 	}
-	remaining := max(0, run.WorkCount-run.CompletedCount-run.PartialCount-run.FailedCount-run.CancelledCount-run.ExpiredCount)
-	class := collectors.Class(run.Kind)
-	perWork := int64(collectors.MaxRequestsForKind(run.Kind))
-	demand := remaining * perWork
+	class := provider.Class(run.Kind)
+	perWork := int64(provider.MaxRequestsForKind(run.Kind))
 	window := max(0, time.Until(run.WindowEnd))
-	if demand == 0 {
+	if perWork == 0 || run.WorkCount == run.CompletedCount+run.PartialCount+run.FailedCount+run.CancelledCount+run.ExpiredCount {
 		var zero int64
 		return reply(c, 200, runCapacityResponse{RequestClass: class, Remaining: window.Nanoseconds(),
 			ProjectedTime: &zero, NominalTime: &zero, LimitingFactors: []string{}}, nil)
 	}
-	routes, err := v2queries.New(a.pool).RunCapacityRoutes(c.Context(), v2queries.RunCapacityRoutesParams{RunID: id, RequestClass: class})
+	routes, err := queries.New(a.pool).RunCapacityRoutes(c.Context(), queries.RunCapacityRoutesParams{RunID: id, RequestClass: class, RequestCount: int32(perWork)})
 	if err != nil {
 		return reply(c, 0, nil, err)
 	}
 	groups := make(map[string]bool)
+	var demand int64
 	for _, route := range routes {
+		demand += route.WorkCount * perWork
 		for _, group := range route.Groups {
 			groups[group] = true
 		}

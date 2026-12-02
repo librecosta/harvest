@@ -6,8 +6,8 @@ import (
 	"uuid"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/egress"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 const (
@@ -21,11 +21,11 @@ const (
 )
 
 type HeartbeatRequest struct {
-	Version int                     `json:"version"`
-	BootID  uuid.UUID               `json:"boot_id"`
-	Paths   []egress.Advertisement  `json:"paths"`
-	Catalog bool                    `json:"catalog"`
-	Leases  []collection.LeaseToken `json:"leases"`
+	Version int                    `json:"version"`
+	BootID  uuid.UUID              `json:"boot_id"`
+	Paths   []egress.Advertisement `json:"paths"`
+
+	Leases []collection.LeaseToken `json:"leases"`
 }
 
 type HeartbeatResponse struct {
@@ -38,7 +38,6 @@ type ClaimRequest struct {
 	Version int       `json:"version"`
 	BootID  uuid.UUID `json:"boot_id"`
 	Slots   int       `json:"slots"`
-	Catalog bool      `json:"catalog"`
 }
 
 type ClaimResponse struct {
@@ -80,7 +79,7 @@ type ResultsRequest struct {
 type Submission struct {
 	Lease               collection.LeaseToken `json:"lease"`
 	AllowanceID         uuid.UUID             `json:"allowance_id"`
-	Result              collectors.Result     `json:"result"`
+	Result              provider.Result       `json:"result"`
 	Requests            int                   `json:"requests"`
 	RetryAfterSeconds   int                   `json:"retry_after_seconds"`
 	LatencyMillis       int64                 `json:"latency_millis"`
@@ -94,8 +93,8 @@ type Submission struct {
 // TerminalWithoutRequest permits the RDAP bootstrap map to establish a terminal
 // source outcome without paying for a registry request. There is no registry
 // to contact when the public bootstrap map lacks the requested suffix.
-func TerminalWithoutRequest(class string, result collectors.Result) bool {
-	return class == collectors.RDAP && result.State == "failed" && result.Code == egress.ErrRegistryMissing.Error()
+func TerminalWithoutRequest(class string, result provider.Result) bool {
+	return class == provider.RDAP && result.State == "failed" && result.Code == egress.ErrRegistryMissing.Error()
 }
 
 type Acknowledgement struct {

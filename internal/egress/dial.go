@@ -259,7 +259,7 @@ func connectTunnel(ctx context.Context, dialer *net.Dialer, endpoint *url.URL, a
 
 const responseHeaderLimit = 16 << 10
 
-func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *FixtureNetwork, lookup lookupIP) *http.Transport {
+func routeTransport(endpoint *url.URL, fixture bool, network *FixtureNetwork, lookup lookupIP) *http.Transport {
 	var roots *x509.CertPool
 	if network != nil {
 		roots = network.RootCAs
@@ -271,24 +271,18 @@ func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *Fi
 	transport := &http.Transport{
 		Protocols: protocols,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			if lifetime, ok := ctx.Value(dialLifetimeKey{}).(context.Context); contextTimeout && ok {
+			if lifetime, ok := ctx.Value(dialLifetimeKey{}).(context.Context); ok {
 				// http.Transport detaches dials from cancellation. A V2
 				// request must still stop on the Work's deadline or revocation.
 				return connect(lifetime, address, endpoint, fixture, network, lookup)
 			}
-			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
 			return connect(ctx, address, endpoint, fixture, network, lookup)
 		},
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		MaxIdleConns:    4, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 16,
-		IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 2 * time.Second,
-		ResponseHeaderTimeout: 3 * time.Second, MaxResponseHeaderBytes: responseHeaderLimit,
-		DisableCompression: true,
-	}
-	if contextTimeout {
-		transport.TLSHandshakeTimeout = 0
-		transport.ResponseHeaderTimeout = 0
+		IdleConnTimeout:        30 * time.Second,
+		MaxResponseHeaderBytes: responseHeaderLimit,
+		DisableCompression:     true,
 	}
 	return transport
 }

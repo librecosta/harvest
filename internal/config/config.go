@@ -132,6 +132,10 @@ func validateCenterEndpoint(http HTTP, db Database) error {
 		return errors.New("http.listen must be an IP address and a port from 1 to 65535")
 	}
 
+	return validateDatabase(db)
+}
+
+func validateDatabase(db Database) error {
 	if db.Host == "" || strings.ContainsAny(db.Host, " /\\,[]%?#@\r\n\t\x00") ||
 		(strings.Contains(db.Host, ":") && net.ParseIP(db.Host) == nil) ||
 		db.Port < 1 || db.Port > 65535 {
@@ -165,4 +169,16 @@ func (cfg HTTP) ProbeAddress() string {
 		}
 	}
 	return net.JoinHostPort(host, port)
+}
+
+func LoadMigration(path string) (Database, error) {
+	var cfg struct {
+		Database Database `mapstructure:"database"`
+	}
+	if err := decode(path, &cfg, map[string]any{
+		"database.port": 5432, "database.tls_mode": "verify-full", "database.max_connections": 2,
+	}); err != nil {
+		return Database{}, err
+	}
+	return cfg.Database, validateDatabase(cfg.Database)
 }

@@ -10,7 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"testing"
-	"uuid"
+	"time"
 )
 
 func TestWebViaHTTPSConnect(t *testing.T) {
@@ -59,7 +59,7 @@ func TestWebViaHTTPSConnect(t *testing.T) {
 		}},
 	}
 	session := pool.Session(t.Context(), Plan{Profile: "strict", Mode: RequireProxy, Paths: pool.Advertise(1)}, source,
-		"scope", "web.http", gate, WebDestination{ID: uuid.NewV7(), Origin: origin})
+		"web.http", 2*time.Second, gate.admit, WebDestination{Origin: origin})
 	defer session.Close()
 	for _, test := range []struct{ url, host, header string }{
 		{origin + "/other", "", ""}, {origin + "/", "", "Authorization"}, {origin + "/", "elsewhere.example.com", ""},

@@ -147,7 +147,7 @@ func omitMalformedRichFields(raw []byte) ([]byte, error) {
 	return json.Marshal(envelope)
 }
 
-func steamRichSegment(t Task, raw []byte, responseKey string) Segment {
+func steamRichSegment(t SourceRequest, raw []byte, responseKey string) Section {
 	fields, err := richSourceFields(raw, responseKey)
 	if err != nil {
 		return steamSegment(t, "rich_details", "source_invalid", nil)
@@ -192,8 +192,8 @@ func steamRichSegment(t Task, raw []byte, responseKey string) Segment {
 	return steamSegment(t, "rich_details", "", v)
 }
 
-func normalizeSteamRichDetails(t Task, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[steamRichDetails](data)
+func normalizeSteamRichDetails(t SourceRequest, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[steamRichDetails](data)
 	valid := err == nil && state == "present" && len(data) <= steamRichDataBytes && v.steamSource == steamProvenance(t)
 	fields := v.fields()
 	for _, field := range fields {

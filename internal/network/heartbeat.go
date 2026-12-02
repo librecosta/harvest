@@ -9,7 +9,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
@@ -73,7 +73,7 @@ func (s *Service) workerView(ctx context.Context, worker string, boot uuid.UUID,
 				return err
 			}
 			expires := now.Add(SessionTTL)
-			row, err = q.SaveNetworkHeartbeat(ctx, v2queries.SaveNetworkHeartbeatParams{ID: worker, BootID: &boot, OnlineUntil: &expires, Advertisements: data})
+			row, err = q.SaveNetworkHeartbeat(ctx, queries.SaveNetworkHeartbeatParams{ID: worker, BootID: &boot, OnlineUntil: &expires, Advertisements: data})
 			if err != nil {
 				return err
 			}
@@ -86,10 +86,10 @@ func (s *Service) workerView(ctx context.Context, worker string, boot uuid.UUID,
 	return heartbeat, err
 }
 
-func readWorkerView(ctx context.Context, q *v2queries.Queries, row v2queries.HarvestV2NetworkWorker, now time.Time, refresh bool) (Heartbeat, error) {
+func readWorkerView(ctx context.Context, q *queries.Queries, row queries.HarvestV2NetworkWorker, now time.Time, refresh bool) (Heartbeat, error) {
 	view := Heartbeat{Worker: workerModel(row), Boot: *row.BootID, AuthorizedUntil: *row.OnlineUntil,
 		Nodes: []ReadyNode{}, Policies: []Policy{}, Leases: []ActiveLease{}}
-	used, err := q.NetworkWorkerSlots(ctx, v2queries.NetworkWorkerSlotsParams{WorkerID: row.ID, AsOf: now})
+	used, err := q.NetworkWorkerSlots(ctx, queries.NetworkWorkerSlotsParams{WorkerID: row.ID, AsOf: now})
 	if err != nil {
 		return Heartbeat{}, err
 	}
@@ -133,7 +133,7 @@ func readWorkerView(ctx context.Context, q *v2queries.Queries, row v2queries.Har
 	for _, policy := range policies {
 		view.Policies = append(view.Policies, policyModel(policy))
 	}
-	grants, err := q.ListActiveWorkerNetworkGrants(ctx, v2queries.ListActiveWorkerNetworkGrantsParams{WorkerID: row.ID, BootID: *row.BootID})
+	grants, err := q.ListActiveWorkerNetworkGrants(ctx, queries.ListActiveWorkerNetworkGrantsParams{WorkerID: row.ID, BootID: *row.BootID})
 	if err != nil {
 		return Heartbeat{}, err
 	}
@@ -145,11 +145,11 @@ func readWorkerView(ctx context.Context, q *v2queries.Queries, row v2queries.Har
 	return view, nil
 }
 
-func ownGroup(ctx context.Context, q *v2queries.Queries, worker v2queries.HarvestV2NetworkWorker, group string, now time.Time, refresh bool) (bool, error) {
-	var row v2queries.HarvestV2NetworkGroupLease
+func ownGroup(ctx context.Context, q *queries.Queries, worker queries.HarvestV2NetworkWorker, group string, now time.Time, refresh bool) (bool, error) {
+	var row queries.HarvestV2NetworkGroupLease
 	var err error
 	if refresh {
-		row, err = q.AcquireNetworkGroup(ctx, v2queries.AcquireNetworkGroupParams{EgressGroup: group, WorkerID: worker.ID, BootID: *worker.BootID, ExpiresAt: *worker.OnlineUntil})
+		row, err = q.AcquireNetworkGroup(ctx, queries.AcquireNetworkGroupParams{EgressGroup: group, WorkerID: worker.ID, BootID: *worker.BootID, ExpiresAt: *worker.OnlineUntil})
 	} else {
 		row, err = q.LockNetworkGroup(ctx, group)
 	}
@@ -190,7 +190,7 @@ func normalizeAdvertisements(advertisements []egress.Advertisement) ([]egress.Ad
 	return normalized, nil
 }
 
-func readyPath(paths []egress.Advertisement, node v2queries.HarvestV2NetworkNode, now time.Time) (egress.Advertisement, bool) {
+func readyPath(paths []egress.Advertisement, node queries.HarvestV2NetworkNode, now time.Time) (egress.Advertisement, bool) {
 	for _, ad := range paths {
 		if ad.Profile == node.Profile && ad.ID == node.PathID && strings.EqualFold(ad.Region, node.Region) && ad.Capacity > 0 &&
 			(ad.State == "healthy" || ad.State == "degraded") && !ad.CooldownUntil.After(now) {

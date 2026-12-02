@@ -62,8 +62,3 @@ func (a *api) syncOwnInventory(c fiber.Ctx) error {
 	}
 	return reply(c, 204, nil, err)
 }
-
-func (a *api) listOnDemandRuns(c fiber.Ctx) error {
-	runs, err := a.collection.ListOnDemandRuns(c.Context())
-	return reply(c, 200, runs, err)
-}

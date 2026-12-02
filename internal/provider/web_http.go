@@ -49,7 +49,7 @@ type httpEvidence struct {
 	EgressRegion string `json:"egress_region,omitempty"`
 }
 
-func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
+func acquireHTTP(ctx context.Context, task SourceRequest, client egress.Client) Result {
 	scopes := httpScopes(task)
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, task.ExternalKey+"/", nil)
 	if err != nil {
@@ -138,7 +138,7 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 	page.ObservedAt = observed.UTC()
 	httpObservation := webSegment(scopes[0], "present", "", value)
 	httpObservation.ObservedAt = observed.UTC()
-	segments := []Segment{httpObservation, page}
+	segments := []Section{httpObservation, page}
 	if scope, ok := WebHTTPTLSScope(task); ok && matchedHTTPSResponse(task, res) {
 		tlsObservation := tlsSegment(task, scope, res)
 		if tlsObservation.State == "present" {
@@ -150,11 +150,11 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 	if code != "" && page.State == "present" {
 		result.State, result.Code = "partial", code
 	}
-	result.Segments = segments
+	result.Sections = segments
 	return result
 }
 
-func matchedHTTPSResponse(task Task, res *http.Response) bool {
+func matchedHTTPSResponse(task SourceRequest, res *http.Response) bool {
 	if res.Request == nil || res.Request.URL == nil {
 		return false
 	}
@@ -173,8 +173,8 @@ func bodyReadIssue(err error) string {
 	}
 }
 
-func parseHTTPPage(scope SegmentScope, res *http.Response, body []byte, issue string, signals webSignals, origin string) (Segment, string) {
-	fail := func(state, code string) (Segment, string) { return webSegment(scope, state, code, nil), code }
+func parseHTTPPage(scope SectionScope, res *http.Response, body []byte, issue string, signals webSignals, origin string) (Section, string) {
+	fail := func(state, code string) (Section, string) { return webSegment(scope, state, code, nil), code }
 	if res.StatusCode == http.StatusPartialContent {
 		return fail("unavailable", "body_incomplete")
 	}
@@ -306,8 +306,8 @@ func selectedHeaders(h http.Header) map[string]string {
 	return out
 }
 
-func normalizeHTTP(task Task, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[httpEvidence](value)
+func normalizeHTTP(task SourceRequest, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[httpEvidence](value)
 	valid := err == nil && state == "present" && v.Origin == task.ExternalKey &&
 		v.Status >= 200 && v.Status <= 599 &&
 		v.FinalURL == safeWebURL(nil, v.FinalURL) && len(v.Redirects) <= egress.MaxWebRedirects+1 &&

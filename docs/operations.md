@@ -47,8 +47,8 @@ docker compose --profile worker up -d
 Provide the Center YAML through `HARVEST_CONFIG` and Worker YAML through
 `HARVEST_WORKER_CONFIG` when their locations differ from the root
 `config.yaml` and `config.worker.yaml`. The image accepts the same `migrate`
-and runtime commands as the native binary. Apply migrations separately
-before starting Center.
+and runtime commands as the native binary. Mount a private database-only YAML based on `config.migrate.example.yaml`
+for the explicit migration command before starting Center.
 
 ## Plans and results
 
@@ -84,5 +84,5 @@ For a migration or restore, verify the target and a restorable backup,
 stop Harvest writers, and apply the migration explicitly. If restoring a
 database from before served result positions, rebuild product cursors from
 fresh snapshots. See the [development instructions](harvest-v2-development.md)
-for the approved local rebuild and [database contract](../contracts/database.md)
+for native schema maintenance and [database contract](../contracts/database.md)
 for persistence semantics.

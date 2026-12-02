@@ -1,12 +1,16 @@
 package registry
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/librecosta/harvest/internal/provider"
+)
 
 var errInvalidCollectionSource = errors.New("invalid collection source")
 
 // NormalizeCollectionSource uses the same Provider resources as inventory synchronization.
-func NormalizeCollectionSource(provider, resource, key string) (string, error) {
-	normalize := resourceNormalizer(provider, resource)
+func NormalizeCollectionSource(name, resource, key string) (string, error) {
+	normalize := provider.SourceNormalizer(name, resource)
 	if normalize == nil {
 		return "", errInvalidCollectionSource
 	}

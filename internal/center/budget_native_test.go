@@ -16,13 +16,13 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/registry"
 )
 
@@ -51,7 +51,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	must(err)
 	defer pool.Close()
 	must(database.CheckSchema(ctx, pool))
-	q := v2queries.New(pool)
+	q := queries.New(pool)
 	now, err := q.CollectionClock(ctx)
 	must(err)
 	slot := now.UTC().Truncate(time.Hour)
@@ -112,8 +112,9 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	_, err = pool.Exec(ctx, `UPDATE harvest_v2.collection_plans SET next_slot_at = $1 WHERE id = $2`, missedSlots, plan.ID)
 	must(err)
 	must(a.collection.Tick(ctx))
-	runs, err := a.collection.ListRuns(ctx, plan.ID)
+	history, err := a.collection.RunHistory(ctx, collection.RunHistoryFilter{Plan: plan.ID.String(), Limit: 5})
 	must(err)
+	runs := history.Items
 	if len(runs) != 1 || runs[0].SlotAt == nil || !runs[0].SlotAt.Equal(slot) || runs[0].WorkCount != 2 {
 		t.Fatalf("expected only the current two-AppID Players slot: %+v", runs)
 	}
@@ -126,7 +127,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		_, err = a.network.SaveNode(ctx, network.NodeSpec{Worker: worker.name, Profile: "direct-cn", PathID: egress.Direct,
 			Region: "US", EgressSet: "INTL", EgressGroup: worker.group, Enabled: true}, 0)
 		must(err)
-		_, err = a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.group, Class: collectors.SteamWebAPI,
+		_, err = a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.group, Class: provider.SteamWebAPI,
 			WindowSeconds: 3600, Requests: 10, Burst: 1, Concurrency: 1, TimeoutSeconds: 5, MaxAttempts: 1,
 			CooldownSeconds: 10, Account: account.ID, Enabled: true}, 0)
 		must(err)
@@ -150,8 +151,8 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	}
 	assignment := allowed[0]
 	work := assignment.Work
-	result, err := collectors.Collect(ctx, collectors.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey,
-		Scope: collectors.Scope(work.Scope), Params: work.Params}, playersFixture{})
+	result, err := provider.Collect(ctx, provider.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey,
+		Scope: provider.Conditions(work.Scope)}, playersFixture{})
 	must(err)
 	result.EgressRegion = "us"
 	var submitted protocol.ResultsResponse
@@ -191,13 +192,14 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		LimitingFactors []string `json:"limiting_factors"`
 	}
 	must(json.UnmarshalRead(response.Body, &capacity))
-	if capacity.RequestClass != collectors.SteamWebAPI || capacity.Demand != 1 || capacity.WindowCapacity != 0 ||
+	if capacity.RequestClass != provider.SteamWebAPI || capacity.Demand != 1 || capacity.WindowCapacity != 0 ||
 		capacity.Deficit != 1 || capacity.RemainingNS <= 0 || !slices.Contains(capacity.LimitingFactors, "daily_budget") {
 		t.Fatalf("capacity did not reflect the exhausted shared daily budget: %+v", capacity)
 	}
 	must(a.collection.Tick(ctx))
-	runs, err = a.collection.ListRuns(ctx, plan.ID)
+	history, err = a.collection.RunHistory(ctx, collection.RunHistoryFilter{Plan: plan.ID.String(), Limit: 5})
 	must(err)
+	runs = history.Items
 	if len(runs) != 1 || runs[0].ID != run.ID {
 		t.Fatalf("budget exhaustion backfilled Players Runs: %+v", runs)
 	}

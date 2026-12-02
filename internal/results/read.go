@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 )
 
 const MaxPageSize = 50
@@ -71,11 +71,11 @@ func (s *Service) RecoverContent(ctx context.Context, sourceID uuid.UUID, provid
 		return Content{}, err
 	}
 	defer tx.Rollback(ctx)
-	q := v2queries.New(tx)
+	q := queries.New(tx)
 	if _, err := access(ctx, q, sourceID, provider); err != nil {
 		return Content{}, err
 	}
-	data, err := q.RecoverResultContent(ctx, v2queries.RecoverResultContentParams{SourceID: sourceID, Provider: provider,
+	data, err := q.RecoverResultContent(ctx, queries.RecoverResultContentParams{SourceID: sourceID, Provider: provider,
 		SourceKey: key, Section: section, ConditionKey: condition, ContentHash: hash})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Content{}, ErrContentMissing
@@ -118,7 +118,7 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 		return Page{}, err
 	}
 	defer tx.Rollback(ctx)
-	q := v2queries.New(tx)
+	q := queries.New(tx)
 	version, err := access(ctx, q, sourceID, provider)
 	if err != nil {
 		return Page{}, err
@@ -132,7 +132,7 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 	} else if err := checkCursor(cursor.cursorState, sourceID, provider, version, head.RetainedThrough, head.Position); err != nil {
 		return Page{}, err
 	}
-	rows, err := q.SnapshotResults(ctx, v2queries.SnapshotResultsParams{
+	rows, err := q.SnapshotResults(ctx, queries.SnapshotResultsParams{
 		SourceID: sourceID, Provider: provider, PageLimit: limit + 1,
 		AfterSource: cursor.Source, AfterSection: cursor.Section, AfterCondition: cursor.Condition,
 	})
@@ -179,7 +179,7 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 		return Page{}, err
 	}
 	defer tx.Rollback(ctx)
-	q := v2queries.New(tx)
+	q := queries.New(tx)
 	version, err := access(ctx, q, sourceID, provider)
 	if err != nil {
 		return Page{}, err
@@ -191,7 +191,7 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 	if err := checkCursor(cursor, sourceID, provider, version, head.RetainedThrough, head.Position); err != nil {
 		return Page{}, err
 	}
-	rows, err := q.IncrementalResults(ctx, v2queries.IncrementalResultsParams{
+	rows, err := q.IncrementalResults(ctx, queries.IncrementalResultsParams{
 		SourceID: sourceID, Provider: provider, AfterPosition: cursor.Position, PageLimit: limit + 1,
 	})
 	if err != nil {
@@ -222,11 +222,11 @@ func encodeCursor(cursor cursorState) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
-func access(ctx context.Context, q *v2queries.Queries, sourceID uuid.UUID, provider string) (int64, error) {
+func access(ctx context.Context, q *queries.Queries, sourceID uuid.UUID, provider string) (int64, error) {
 	if sourceID == uuid.Nil() || (provider != "steam" && provider != "web") {
 		return 0, ErrInvalid
 	}
-	version, err := q.ResultAccess(ctx, v2queries.ResultAccessParams{SourceID: sourceID, Provider: provider})
+	version, err := q.ResultAccess(ctx, queries.ResultAccessParams{SourceID: sourceID, Provider: provider})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrAccess
 	}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
@@ -32,26 +32,10 @@ func (s *Service) Prune(ctx context.Context, retainFor time.Duration) (int, erro
 	return int(grants + groups + routes), err
 }
 
-// EstimateRun measures live eligible slots, remaining policy/account balances,
-// and recent latency in one read snapshot, then projects the requested horizon.
-func (s *Service) EstimateRun(ctx context.Context, class string, regions []string, demand int64, remaining time.Duration) (CapacityEstimate, error) {
-	return s.estimateRun(ctx, class, regions, nil, demand, remaining)
-}
-
+// EstimateRoutedRun uses the configured throughput of live routes over the horizon.
 func (s *Service) EstimateRoutedRun(ctx context.Context, class string, groups map[string]bool, demand int64, remaining time.Duration) (CapacityEstimate, error) {
-	return s.estimateRun(ctx, class, nil, groups, demand, remaining)
-}
-
-func (s *Service) estimateRun(ctx context.Context, class string, regions []string, eligible map[string]bool, demand int64, remaining time.Duration) (CapacityEstimate, error) {
-	if !validClass(class) || len(regions) > maxSlots || demand < 0 || remaining < 0 {
+	if !validClass(class) || demand < 0 || remaining < 0 {
 		return CapacityEstimate{}, ErrInvalid
-	}
-	normalized := make([]string, 0, len(regions))
-	for _, region := range regions {
-		if !regionCode(region) {
-			return CapacityEstimate{}, ErrInvalid
-		}
-		normalized = append(normalized, strings.ToUpper(region))
 	}
 	input := CapacityInput{RequestClass: class, Demand: demand, Remaining: remaining, Accounts: make(map[string]CapacityLimit)}
 	var hasCooldown bool
@@ -61,7 +45,7 @@ func (s *Service) estimateRun(ctx context.Context, class string, regions []strin
 		if err != nil {
 			return err
 		}
-		groups, workers, err := availableGroups(ctx, q, now, normalized)
+		groupSlots, workers, err := availableGroups(ctx, q, now)
 		if err != nil {
 			return err
 		}
@@ -73,17 +57,17 @@ func (s *Service) estimateRun(ctx context.Context, class string, regions []strin
 		if err != nil {
 			return err
 		}
-		accounts := make(map[string]v2queries.HarvestV2NetworkAccount, len(rows))
+		accounts := make(map[string]queries.HarvestV2NetworkAccount, len(rows))
 		for _, row := range rows {
 			accounts[row.ID] = row
 		}
-		candidates := make([]estimatedPath, 0, len(groups))
+		candidates := make([]estimatedPath, 0, len(groupSlots))
 		for _, policy := range policies {
-			group := groups[policy.EgressGroup]
-			if policy.Class != class || !policy.Enabled || group.slots == 0 || eligible != nil && !eligible[policy.EgressGroup] {
+			group := groupSlots[policy.EgressGroup]
+			if policy.Class != class || !policy.Enabled || group.slots == 0 || !groups[policy.EgressGroup] {
 				continue
 			}
-			var account v2queries.HarvestV2NetworkAccount
+			var account queries.HarvestV2NetworkAccount
 			if policy.AccountID != nil {
 				account = accounts[*policy.AccountID]
 			}
@@ -92,7 +76,7 @@ func (s *Service) estimateRun(ctx context.Context, class string, regions []strin
 				return err
 			}
 			hasCooldown = hasCooldown || budget.Cooling
-			if budget.FreeSlots == 0 {
+			if policy.AccountID != nil && !account.Enabled {
 				continue
 			}
 			if policy.MaxAttempts > 1 {
@@ -100,13 +84,13 @@ func (s *Service) estimateRun(ctx context.Context, class string, regions []strin
 				// upstream failures. Actual spending stays under the shared ledger.
 				input.RetryReserve = min(demand/10, maxCapacity-demand)
 			}
-			millis, err := q.NetworkAverageLatency(ctx, v2queries.NetworkAverageLatencyParams{EgressGroup: policy.EgressGroup,
+			millis, err := q.NetworkAverageLatency(ctx, queries.NetworkAverageLatencyParams{EgressGroup: policy.EgressGroup,
 				Class: class, After: now.Add(-24 * time.Hour)})
 			if err != nil {
 				return err
 			}
 			limit := EgressCapacity{Group: policy.EgressGroup, Account: budget.AccountID, Limit: budget.Group,
-				AvailableSlots: min(group.slots, budget.FreeSlots), RecentLatency: time.Duration(millis) * time.Millisecond,
+				AvailableSlots: min(group.slots, int64(policy.Concurrency)), RecentLatency: time.Duration(millis) * time.Millisecond,
 				FallbackLatency: time.Duration(policy.TimeoutSeconds) * time.Second}
 			if budget.Account != nil {
 				input.Accounts[budget.AccountID] = *budget.Account
@@ -132,8 +116,8 @@ type groupAvailability struct {
 	slots  int64
 }
 
-func availableGroups(ctx context.Context, q *v2queries.Queries, now time.Time, regions []string) (map[string]groupAvailability, map[string]int64, error) {
-	nodes, err := q.ListLiveNetworkNodes(ctx, v2queries.ListLiveNetworkNodesParams{AsOf: now, Regions: regions})
+func availableGroups(ctx context.Context, q *queries.Queries, now time.Time) (map[string]groupAvailability, map[string]int64, error) {
+	nodes, err := q.ListLiveNetworkNodes(ctx, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,11 +126,7 @@ func availableGroups(ctx context.Context, q *v2queries.Queries, now time.Time, r
 	paths := make(map[string][]egress.Advertisement)
 	for _, node := range nodes {
 		if _, known := workers[node.WorkerID]; !known {
-			used, err := q.NetworkWorkerSlots(ctx, v2queries.NetworkWorkerSlotsParams{WorkerID: node.WorkerID, AsOf: now})
-			if err != nil {
-				return nil, nil, err
-			}
-			workers[node.WorkerID] = max(0, int64(node.MaxSlots)-used)
+			workers[node.WorkerID] = int64(node.MaxSlots)
 			var workerPaths []egress.Advertisement
 			if err := json.Unmarshal(node.Advertisements, &workerPaths); err != nil {
 				return nil, nil, err
@@ -156,16 +136,16 @@ func availableGroups(ctx context.Context, q *v2queries.Queries, now time.Time, r
 		if workers[node.WorkerID] == 0 {
 			continue
 		}
-		match := v2queries.HarvestV2NetworkNode{Profile: node.Profile, PathID: node.PathID, Region: node.Region}
+		match := queries.HarvestV2NetworkNode{Profile: node.Profile, PathID: node.PathID, Region: node.Region}
 		path, usable := readyPath(paths[node.WorkerID], match, now)
 		if !usable {
 			continue
 		}
-		active, err := q.NetworkNodeSlots(ctx, v2queries.NetworkNodeSlotsParams{NodeID: node.ID, AsOf: now})
-		if err != nil {
-			return nil, nil, err
+		slots := int64(path.Capacity)
+		if path.State == "degraded" {
+			slots = min(slots, 1)
 		}
-		available := advertisedSlots(path, active)
+		available := max(0, slots)
 		current := groups[node.EgressGroup]
 		groups[node.EgressGroup] = groupAvailability{worker: node.WorkerID, slots: min(workers[node.WorkerID], current.slots+available)}
 	}

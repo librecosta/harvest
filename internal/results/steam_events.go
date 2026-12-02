@@ -6,7 +6,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/provider"
 )
 
@@ -20,7 +20,7 @@ type eventCondition struct {
 	Language        string `json:"language"`
 }
 
-func recordSteamEvents(ctx context.Context, q *v2queries.Queries, effect Effect) error {
+func recordSteamEvents(ctx context.Context, q *queries.Queries, effect Effect) error {
 	articles, err := provider.SteamEventRecords(effect.SourceKey, effect.Data)
 	if err != nil {
 		return ErrInvalid
@@ -46,12 +46,12 @@ func recordSteamEvents(ctx context.Context, q *v2queries.Queries, effect Effect)
 	return nil
 }
 
-func recordSteamEventInteractions(ctx context.Context, q *v2queries.Queries, effect Effect, counts provider.SteamEventInteractions) error {
+func recordSteamEventInteractions(ctx context.Context, q *queries.Queries, effect Effect, counts provider.SteamEventInteractions) error {
 	if counts == (provider.SteamEventInteractions{}) {
 		return nil
 	}
 	if counts.Comments == nil || counts.VotesUp == nil || counts.VotesDown == nil {
-		raw, err := q.GetCurrentResultData(ctx, v2queries.GetCurrentResultDataParams{
+		raw, err := q.GetCurrentResultData(ctx, queries.GetCurrentResultDataParams{
 			Provider: "steam", SourceKey: effect.SourceKey, Section: eventInteractionsSection, ConditionKey: effect.ConditionKey,
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

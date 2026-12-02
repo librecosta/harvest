@@ -38,8 +38,8 @@ type rdapEntity struct {
 	VCard jsontext.Value `json:"vcardArray"`
 }
 
-func acquireRDAP(ctx context.Context, t Task, client egress.Client) Result {
-	scope := discoveryScope(t, "rdap")
+func acquireRDAP(ctx context.Context, t SourceRequest, client egress.Client) Result {
+	scope := webScope(t, "rdap")
 	name, err := egress.RegistrableDomain(t.ExternalKey)
 	service, ok := client.(egress.RegistryClient)
 	if err != nil || !ok {
@@ -193,8 +193,8 @@ func validRDAPStatus(s string) bool {
 	return false
 }
 
-func normalizeRDAP(t Task, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[rdapEvidence](data)
+func normalizeRDAP(t SourceRequest, state string, data jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[rdapEvidence](data)
 	name, nameErr := egress.RegistrableDomain(t.ExternalKey)
 	_, endpointErr := egress.RegistryEndpoint(v.RegistryService, name)
 	valid := err == nil && nameErr == nil && endpointErr == nil && state == "present" && v.Source == "iana_bootstrap" && v.Domain == name &&

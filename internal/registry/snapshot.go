@@ -33,9 +33,8 @@ const (
 )
 
 var (
-	snapshotProviders = provider.Builtins()
-	serviceLabel      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-	bearerToken       = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+	serviceLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	bearerToken  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 )
 
 type snapshotClient struct {
@@ -183,7 +182,7 @@ func decodeSnapshot(name string, body []byte) ([]string, string) {
 	if len(values) > maxSnapshotMembers {
 		return nil, syncSnapshotTooLarge
 	}
-	normalize := resourceNormalizer(name, resource)
+	normalize := provider.SourceNormalizer(name, resource)
 	if normalize == nil {
 		return nil, syncInvalidSnapshot
 	}
@@ -200,17 +199,4 @@ func decodeSnapshot(name string, body []byte) ([]string, string) {
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys), syncOK
-}
-
-func resourceNormalizer(name, resource string) func(string) (string, error) {
-	for _, manifest := range snapshotProviders {
-		if manifest.Name == name {
-			for _, entry := range manifest.Resources {
-				if entry.Name == resource {
-					return entry.Normalize
-				}
-			}
-		}
-	}
-	return nil
 }

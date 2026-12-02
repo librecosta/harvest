@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	RobotsPath               = "/robots.txt"
-	SitemapPath              = "/sitemap.xml"
-	FaviconPath              = "/favicon.ico"
-	DiscoveryUserAgent       = "HarvestBot/0.1 (+https://github.com/librecosta/harvest)"
-	BootstrapURL             = "https://data.iana.org/rdap/dns.json"
-	RDAPMaxBytes             = 256 << 10
-	RDAPBootstrap      int16 = 1
-	RDAPLookup         int16 = 2
+	RobotsPath          = "/robots.txt"
+	SitemapPath         = "/sitemap.xml"
+	FaviconPath         = "/favicon.ico"
+	UserAgent           = "HarvestBot/0.1 (+https://github.com/librecosta/harvest)"
+	BootstrapURL        = "https://data.iana.org/rdap/dns.json"
+	RDAPMaxBytes        = 256 << 10
+	RDAPBootstrap int16 = 1
+	RDAPLookup    int16 = 2
 )
 
 var (
@@ -169,7 +169,7 @@ func (c scopedClient) LookupRDAP(ctx context.Context) (*http.Response, error) {
 			return nil, ErrPolicy
 		}
 		req.Header.Set("Accept", "application/rdap+json, application/json")
-		req.Header.Set("User-Agent", DiscoveryUserAgent)
+		req.Header.Set("User-Agent", UserAgent)
 		res, err := s.RoundTrip(req)
 		if err != nil {
 			return nil, safeError(err)

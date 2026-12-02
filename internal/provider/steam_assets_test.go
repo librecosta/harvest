@@ -17,9 +17,9 @@ type browseTransport func(*http.Request) (*http.Response, error)
 
 func (f browseTransport) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
-func assetsTask() Task {
-	t := steamMediaTask("440", 1)
-	t.Offer = Offer{SteamAssets, 1, 1, "steam_assets_v1"}
+func assetsTask() SourceRequest {
+	t := steamMediaTask("440")
+	t.Kind = SteamAssets
 	return t
 }
 
@@ -36,8 +36,8 @@ func TestSteamAssetsRequestAttestation(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(bytes.NewReader([]byte(`{"response":{"store_items":[]}}`))), Request: r}, nil
 	}))
-	if calls != 1 || result.StoreBrowse.HTTPStatus != 200 || result.Code != "steam_unavailable" {
-		t.Fatalf("unexpected GetItems Request result %d %s %v", calls, result.Code, result.StoreBrowse)
+	if calls != 1 || result.Code != "steam_unavailable" {
+		t.Fatalf("unexpected GetItems Request result %d %s", calls, result.Code)
 	}
 }
 
@@ -47,7 +47,7 @@ func storeBrowseFixture(identity, assets string) string {
 	return `{"response":{"store_items":[{` + identity + `,"visible":true,` + assets + `}]}}`
 }
 
-func assetsResponse(t *testing.T, task Task, status int, body string) Result {
+func assetsResponse(t *testing.T, task SourceRequest, status int, body string) Result {
 	t.Helper()
 	calls := 0
 	source := browseTransport(func(r *http.Request) (*http.Response, error) {
@@ -59,12 +59,8 @@ func assetsResponse(t *testing.T, task Task, status int, body string) Result {
 			ContentLength: int64(len(body)), Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	res := acquireSteamAssets(t.Context(), task, source)
-	if calls != 1 || res.StoreBrowse == nil || res.StoreBrowse.HTTPStatus != status || res.SteamEvidence != nil {
-		t.Fatalf("status/permit request count discrepancy: %d, %v", calls, res.StoreBrowse)
-	}
-	wire, err := json.Marshal(res)
-	if err != nil || bytes.Contains(wire, []byte("StoreBrowse")) || bytes.Contains(wire, []byte("HTTPStatus")) {
-		t.Fatal("Worker proof entered the Completion wire")
+	if calls != 1 {
+		t.Fatalf("issued %d requests", calls)
 	}
 	return res
 }
@@ -97,17 +93,17 @@ func TestSteamAssetsSourceStates(t *testing.T) {
 		{"no item", `{"response":{"store_items":[]}}`, "steam_unavailable", "unavailable", 200},
 		{"mixed items", `{"response":{"store_items":[{"item_type":0,"appid":440,"success":1,"assets":{}},{"item_type":0,"appid":441}]}}`, "source_invalid", "invalid", 200},
 		{"malformed", `{"response":`, "source_invalid", "invalid", 200},
-		{"forbidden", `{"error":"API key required"}`, "upstream_auth", "unavailable", 403},
+		{"forbidden", `{"error":"API key required"}`, "upstream_forbidden", "unavailable", 403},
 		{"throttled", "", "upstream_throttled", "unavailable", 429},
 		{"server error", "", "upstream_unavailable", "unavailable", 500},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			task := assetsTask()
 			res := assetsResponse(t, task, tc.status, tc.body)
-			if len(res.Segments) != 1 || res.Code != tc.code || res.Segments[0].State != tc.state || res.Segments[0].Withdraw {
-				t.Fatalf("unexpected diagnostic: %s/%s %+v", res.State, res.Code, res.Segments)
+			if len(res.Sections) != 1 || res.Code != tc.code || res.Sections[0].State != tc.state {
+				t.Fatalf("unexpected diagnostic: %s/%s %+v", res.State, res.Code, res.Sections)
 			}
-			if tc.state == "confirmed_empty" && (res.State != "succeeded" || res.Segments[0].Evidence != steamAssetsEmpty) {
+			if tc.state == "confirmed_empty" && (res.State != "succeeded" || res.Sections[0].Evidence != steamAssetsEmpty) {
 				t.Fatal("explicit successful empty payload was not accepted")
 			}
 		})
@@ -127,7 +123,7 @@ func TestSteamAssetsProjectionAndSemanticHash(t *testing.T) {
 		"small_capsule", "main_capsule_2x", "small_capsule_2x", "header_2x", "hero_capsule", "hero_capsule_2x", "page_background", "raw_page_background"} {
 		assetFields[key] = testAssetDigest + "/" + key + ".jpg"
 	}
-	run := func(task Task, fields map[string]string) (Segment, steamAssetSet, []byte) {
+	run := func(task SourceRequest, fields map[string]string) (Section, steamAssetSet, []byte) {
 		t.Helper()
 		raw, err := json.Marshal(fields)
 		if err != nil {
@@ -135,12 +131,12 @@ func TestSteamAssetsProjectionAndSemanticHash(t *testing.T) {
 		}
 		body := storeBrowseFixture(`"item_type":0,"id":440,"success":1`, `"assets":`+string(raw))
 		res := assetsResponse(t, task, 200, body)
-		if res.State != "succeeded" || len(res.StoreBrowse.LibraryLogoSlots) == 0 {
-			t.Fatalf("projection failed: %+v", res.StoreBrowse)
+		if res.State != "succeeded" {
+			t.Fatalf("projection failed: %s", res.Code)
 		}
-		seg := res.Segments[0]
-		_, semantic, err := normalizeSteamAssets(task, seg.Scope, seg.State, seg.Data)
-		data, decodeErr := ObservationObject[steamAssetSet](seg.Data)
+		seg := res.Sections[0]
+		_, semantic, err := normalizeSteamAssets(task, SectionScope{Kind: seg.Kind, Dimensions: seg.Dimensions}, seg.State, seg.Data)
+		data, decodeErr := ResultObject[steamAssetSet](seg.Data)
 		if err != nil || decodeErr != nil {
 			t.Fatalf("compiled validator rejected projection: %v %v", err, decodeErr)
 		}
@@ -250,7 +246,7 @@ func TestSteamAssetsOutputBudget(t *testing.T) {
 			payload[i].URL += strings.Repeat("a", tc.padding)
 		}
 		got, n, wire := fitSteamAssets(seg, 440, payload)
-		set, err := ObservationObject[steamAssetSet](got.Data)
+		set, err := ResultObject[steamAssetSet](got.Data)
 		if err != nil || n != tc.max || wire > 32<<10 || !set.Truncated || !reflect.DeepEqual(set.Assets, payload[:n]) {
 			t.Fatalf("budget lost a complete ordered candidate, count=%d size=%d err=%v", n, wire, err)
 		}
@@ -286,18 +282,18 @@ func TestSteamAssetsExactEncodedSegmentLimit(t *testing.T) {
 	if count != len(rows) || wire != steamSegmentBytes {
 		t.Fatalf("exact fixture: count=%d, wire=%d", count, wire)
 	}
-	if _, _, err := normalizeSteamAssets(task, exact.Scope, exact.State, exact.Data); err != nil {
+	if _, _, err := normalizeSteamAssets(task, SectionScope{Kind: exact.Kind, Dimensions: exact.Dimensions}, exact.State, exact.Data); err != nil {
 		t.Fatal(err)
 	}
 	last := &rows[len(rows)-1]
 	last.URL = strings.TrimSuffix(last.URL, ".jpg") + "a.jpg"
 	last.ID = steamAssetID(440, last.Slot, "en", last.URL)
 	bounded, count, wire := fitSteamAssets(seg, 440, rows)
-	v, err := ObservationObject[steamAssetSet](bounded.Data)
+	v, err := ResultObject[steamAssetSet](bounded.Data)
 	if err != nil || count != len(rows)-1 || wire >= steamSegmentBytes || !v.Truncated {
 		t.Fatalf("one extra byte must drop a complete candidate, got %d %d %v", count, wire, err)
 	}
-	if _, _, err := normalizeSteamAssets(task, bounded.Scope, bounded.State, bounded.Data); err != nil {
+	if _, _, err := normalizeSteamAssets(task, SectionScope{Kind: bounded.Kind, Dimensions: bounded.Dimensions}, bounded.State, bounded.Data); err != nil {
 		t.Fatal(err)
 	}
 }

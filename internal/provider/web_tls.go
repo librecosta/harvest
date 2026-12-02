@@ -33,8 +33,8 @@ type tlsEvidence struct {
 	EgressRegion string `json:"egress_region,omitempty"`
 }
 
-func acquireTLS(ctx context.Context, task Task, client egress.Client) Result {
-	scopes := []SegmentScope{webScope(task, "tls")}
+func acquireTLS(ctx context.Context, task SourceRequest, client egress.Client) Result {
+	scopes := []SectionScope{webScope(task, "tls")}
 	r, err := http.NewRequestWithContext(ctx, http.MethodHead, task.ExternalKey+"/", nil)
 	if err != nil {
 		return webResult(scopes, "policy_denied")
@@ -47,7 +47,7 @@ func acquireTLS(ctx context.Context, task Task, client egress.Client) Result {
 	return webResult(scopes, "", tlsSegment(task, scopes[0], res))
 }
 
-func tlsSegment(task Task, scope SegmentScope, res *http.Response) Segment {
+func tlsSegment(task SourceRequest, scope SectionScope, res *http.Response) Section {
 	if res.TLS == nil || len(res.TLS.VerifiedChains) == 0 || len(res.TLS.PeerCertificates) == 0 {
 		return webSegment(scope, "unavailable", "tls_verification_failed", nil)
 	}
@@ -84,8 +84,8 @@ func validSAN(s string) bool {
 	return !strings.Contains(name, ":") && egress.ValidHostPort(&url.URL{Host: name})
 }
 
-func normalizeTLS(task Task, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[tlsEvidence](value)
+func normalizeTLS(task SourceRequest, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[tlsEvidence](value)
 	u, uerr := url.Parse(task.ExternalKey)
 	valid := err == nil && uerr == nil && u.Scheme == "https" && state == "present" &&
 		v.Origin == task.ExternalKey && v.Hostname == u.Hostname() && v.Verified &&

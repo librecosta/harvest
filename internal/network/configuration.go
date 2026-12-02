@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
@@ -29,11 +29,11 @@ const (
 
 type Service struct {
 	pool *pgxpool.Pool
-	q    *v2queries.Queries
+	q    *queries.Queries
 }
 
 func New(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: v2queries.New(pool)}
+	return &Service{pool: pool, q: queries.New(pool)}
 }
 
 type WorkerSpec struct {
@@ -156,17 +156,17 @@ func classify(err error) error {
 	return err
 }
 
-func workerModel(row v2queries.HarvestV2NetworkWorker) Worker {
+func workerModel(row queries.HarvestV2NetworkWorker) Worker {
 	return Worker{WorkerSpec: WorkerSpec{ID: row.ID, MaxSlots: int(row.MaxSlots), Enabled: row.Enabled},
 		Revision: row.Revision, OnlineUntil: row.OnlineUntil}
 }
 
-func nodeModel(row v2queries.HarvestV2NetworkNode) Node {
+func nodeModel(row queries.HarvestV2NetworkNode) Node {
 	return Node{NodeSpec: NodeSpec{ID: row.ID, Worker: row.WorkerID, Profile: row.Profile, PathID: row.PathID,
 		Region: row.Region, EgressSet: row.EgressSet, EgressGroup: row.EgressGroup, Enabled: row.Enabled}, Revision: row.Revision}
 }
 
-func policyModel(row v2queries.HarvestV2NetworkPolicy) Policy {
+func policyModel(row queries.HarvestV2NetworkPolicy) Policy {
 	policy := Policy{PolicySpec: PolicySpec{EgressGroup: row.EgressGroup, Class: row.Class,
 		WindowSeconds: int(row.WindowSeconds), Requests: int(row.Requests), Burst: int(row.Burst), Concurrency: int(row.Concurrency),
 		TimeoutSeconds: int(row.TimeoutSeconds), MaxAttempts: int(row.MaxAttempts), RetrySeconds: int(row.RetrySeconds),
@@ -177,7 +177,7 @@ func policyModel(row v2queries.HarvestV2NetworkPolicy) Policy {
 	return policy
 }
 
-func accountModel(row v2queries.HarvestV2NetworkAccount) Account {
+func accountModel(row queries.HarvestV2NetworkAccount) Account {
 	return Account{AccountSpec: AccountSpec{ID: row.ID, WindowSeconds: int(row.WindowSeconds), Requests: int(row.Requests),
 		DailyLimit: int(row.DailyLimit), Enabled: row.Enabled}, Revision: row.Revision, CooldownUntil: row.CooldownUntil}
 }
@@ -187,10 +187,10 @@ func (s *Service) SaveWorker(ctx context.Context, spec WorkerSpec, expected int6
 		return Worker{}, ErrInvalid
 	}
 	if expected == 0 {
-		row, err := s.q.CreateNetworkWorker(ctx, v2queries.CreateNetworkWorkerParams{ID: spec.ID, MaxSlots: int32(spec.MaxSlots), Enabled: spec.Enabled})
+		row, err := s.q.CreateNetworkWorker(ctx, queries.CreateNetworkWorkerParams{ID: spec.ID, MaxSlots: int32(spec.MaxSlots), Enabled: spec.Enabled})
 		return workerModel(row), classify(err)
 	}
-	row, err := s.q.UpdateNetworkWorker(ctx, v2queries.UpdateNetworkWorkerParams{ID: spec.ID, MaxSlots: int32(spec.MaxSlots), Enabled: spec.Enabled, Revision: expected})
+	row, err := s.q.UpdateNetworkWorker(ctx, queries.UpdateNetworkWorkerParams{ID: spec.ID, MaxSlots: int32(spec.MaxSlots), Enabled: spec.Enabled, Revision: expected})
 	return workerModel(row), classify(err)
 }
 
@@ -213,11 +213,11 @@ func (s *Service) SaveNode(ctx context.Context, spec NodeSpec, expected int64) (
 		if spec.ID == uuid.Nil() {
 			spec.ID = uuid.NewV7()
 		}
-		row, err := s.q.CreateNetworkNode(ctx, v2queries.CreateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
+		row, err := s.q.CreateNetworkNode(ctx, queries.CreateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
 			PathID: spec.PathID, Region: region, EgressSet: spec.EgressSet, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled})
 		return nodeModel(row), classify(err)
 	}
-	row, err := s.q.UpdateNetworkNode(ctx, v2queries.UpdateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
+	row, err := s.q.UpdateNetworkNode(ctx, queries.UpdateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
 		PathID: spec.PathID, Region: region, EgressSet: spec.EgressSet, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled, Revision: expected})
 	return nodeModel(row), classify(err)
 }
@@ -235,13 +235,13 @@ func (s *Service) SavePolicy(ctx context.Context, spec PolicySpec, expected int6
 		account = &spec.Account
 	}
 	if expected == 0 {
-		row, err := s.q.CreateNetworkPolicy(ctx, v2queries.CreateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
+		row, err := s.q.CreateNetworkPolicy(ctx, queries.CreateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
 			WindowSeconds: int32(spec.WindowSeconds), Requests: int32(spec.Requests), Burst: int32(spec.Burst), Concurrency: int32(spec.Concurrency),
 			TimeoutSeconds: int32(spec.TimeoutSeconds), MaxAttempts: int32(spec.MaxAttempts), RetrySeconds: int32(spec.RetrySeconds),
 			CooldownSeconds: int32(spec.CooldownSeconds), AccountID: account, Enabled: spec.Enabled})
 		return policyModel(row), classify(err)
 	}
-	row, err := s.q.UpdateNetworkPolicy(ctx, v2queries.UpdateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
+	row, err := s.q.UpdateNetworkPolicy(ctx, queries.UpdateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
 		WindowSeconds: int32(spec.WindowSeconds), Requests: int32(spec.Requests), Burst: int32(spec.Burst), Concurrency: int32(spec.Concurrency),
 		TimeoutSeconds: int32(spec.TimeoutSeconds), MaxAttempts: int32(spec.MaxAttempts), RetrySeconds: int32(spec.RetrySeconds),
 		CooldownSeconds: int32(spec.CooldownSeconds), AccountID: account, Enabled: spec.Enabled, Revision: expected})
@@ -258,11 +258,11 @@ func (s *Service) SaveAccount(ctx context.Context, spec AccountSpec, expected in
 		return Account{}, ErrInvalid
 	}
 	if expected == 0 {
-		row, err := s.q.CreateNetworkAccount(ctx, v2queries.CreateNetworkAccountParams{ID: spec.ID, WindowSeconds: int32(spec.WindowSeconds),
+		row, err := s.q.CreateNetworkAccount(ctx, queries.CreateNetworkAccountParams{ID: spec.ID, WindowSeconds: int32(spec.WindowSeconds),
 			Requests: int32(spec.Requests), DailyLimit: int32(spec.DailyLimit), Enabled: spec.Enabled})
 		return accountModel(row), classify(err)
 	}
-	row, err := s.q.UpdateNetworkAccount(ctx, v2queries.UpdateNetworkAccountParams{ID: spec.ID, WindowSeconds: int32(spec.WindowSeconds),
+	row, err := s.q.UpdateNetworkAccount(ctx, queries.UpdateNetworkAccountParams{ID: spec.ID, WindowSeconds: int32(spec.WindowSeconds),
 		Requests: int32(spec.Requests), DailyLimit: int32(spec.DailyLimit), Enabled: spec.Enabled, Revision: expected})
 	return accountModel(row), classify(err)
 }

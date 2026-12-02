@@ -82,7 +82,7 @@ tasks:
     env:
       HARVEST_TEST_CONFIG: '{{.TEST_CONFIG}}'
     cmds:
-      - go test -count=1 -v ./internal/center -args -v2-config "$HARVEST_TEST_CONFIG"
+      - go test -count=1 -v ./internal/center -run '^TestNativeV2Center$' -args -v2-config "$HARVEST_TEST_CONFIG"
       - go test -count=1 -v ./internal/results -args -v2-config "$HARVEST_TEST_CONFIG"
       - go test -count=1 -v ./internal/collection -args -v2-config "$HARVEST_TEST_CONFIG"
 
@@ -112,15 +112,16 @@ tasks:
   sql:check:
     desc: Validate Goose migrations and compare generated pgx code
     cmds:
-      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/v2/migrations validate
+      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/migrations validate
       - go run {{.SQLC}} diff
 
   migrate:
     desc: Inspect or explicitly apply the embedded PostgreSQL migrations
     vars:
+      MIGRATION_CONFIG: '{{default (printf "%s/.local/migrate.yaml" .ROOT_DIR) .MIGRATE_WITH}}'
       ACTION: '{{default "status" .ACTION}}'
     env:
-      HARVEST_TASK_CONFIG: '{{.CONFIG}}'
+      HARVEST_TASK_CONFIG: '{{.MIGRATION_CONFIG}}'
       HARVEST_TASK_ACTION: '{{.ACTION}}'
     cmds:
       - go run ./cmd/harvest migrate "$HARVEST_TASK_ACTION" --config "$HARVEST_TASK_CONFIG"

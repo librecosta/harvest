@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/registry"
 	"github.com/librecosta/harvest/internal/results"
@@ -144,15 +144,6 @@ func (a *api) runPlan(c fiber.Ctx) error {
 	return reply(c, 202, run, err)
 }
 
-func (a *api) listRuns(c fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
-	if err != nil {
-		return reply(c, 0, nil, errInput)
-	}
-	runs, err := a.collection.ListRuns(c.Context(), id)
-	return reply(c, 200, runs, err)
-}
-
 func (a *api) runHistory(c fiber.Ctx) error {
 	limit, err := strconv.ParseInt(c.Query("limit", "20"), 10, 32)
 	if err != nil {
@@ -184,7 +175,7 @@ func (a *api) resultSource(c fiber.Ctx) (uuid.UUID, error) {
 	if !ok {
 		return uuid.Nil(), results.ErrAccess
 	}
-	source, err := v2queries.New(a.pool).ResolveResultSource(c.Context(), v2queries.ResolveResultSourceParams{
+	source, err := queries.New(a.pool).ResolveResultSource(c.Context(), queries.ResolveResultSourceParams{
 		ProductKey: key, Region: region, Provider: provider,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

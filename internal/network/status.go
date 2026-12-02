@@ -8,7 +8,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
@@ -89,12 +89,12 @@ func (s *Service) Status(ctx context.Context) (OperationalStatus, error) {
 		}
 		for _, policy := range policies {
 			start, end := fixedWindow(now, policy.WindowSeconds)
-			usage, err := q.NetworkGroupUsage(ctx, v2queries.NetworkGroupUsageParams{EgressGroup: policy.EgressGroup,
+			usage, err := q.NetworkGroupUsage(ctx, queries.NetworkGroupUsageParams{EgressGroup: policy.EgressGroup,
 				Class: policy.Class, AsOf: now, WindowStart: start})
 			if err != nil {
 				return err
 			}
-			latency, err := q.NetworkAverageLatency(ctx, v2queries.NetworkAverageLatencyParams{EgressGroup: policy.EgressGroup,
+			latency, err := q.NetworkAverageLatency(ctx, queries.NetworkAverageLatencyParams{EgressGroup: policy.EgressGroup,
 				Class: policy.Class, After: now.Add(-24 * time.Hour)})
 			if err != nil {
 				return err
@@ -109,7 +109,7 @@ func (s *Service) Status(ctx context.Context) (OperationalStatus, error) {
 	return status, err
 }
 
-func statusNodes(ctx context.Context, q *v2queries.Queries, now time.Time) ([]NodeStatus, error) {
+func statusNodes(ctx context.Context, q *queries.Queries, now time.Time) ([]NodeStatus, error) {
 	workers, err := q.ListNetworkWorkers(ctx)
 	if err != nil {
 		return nil, err
@@ -129,7 +129,7 @@ func statusNodes(ctx context.Context, q *v2queries.Queries, now time.Time) ([]No
 	if err != nil {
 		return nil, err
 	}
-	live, err := q.ListLiveNetworkNodes(ctx, v2queries.ListLiveNetworkNodesParams{AsOf: now, Regions: []string{}})
+	live, err := q.ListLiveNetworkNodes(ctx, now)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +158,7 @@ func statusNodes(ctx context.Context, q *v2queries.Queries, now time.Time) ([]No
 				}
 				break
 			}
-			item.InFlight, err = q.NetworkNodeSlots(ctx, v2queries.NetworkNodeSlotsParams{NodeID: node.ID, AsOf: now})
+			item.InFlight, err = q.NetworkNodeSlots(ctx, queries.NetworkNodeSlotsParams{NodeID: node.ID, AsOf: now})
 			if err != nil {
 				return nil, err
 			}

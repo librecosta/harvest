@@ -7,8 +7,8 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 type sourceCoverage struct {
@@ -19,7 +19,7 @@ type sourceCoverage struct {
 }
 
 func (a *api) sourceCoverage(c fiber.Ctx) error {
-	rows, err := v2queries.New(a.pool).ProductSourceCoverage(c.Context())
+	rows, err := queries.New(a.pool).ProductSourceCoverage(c.Context())
 	coverage := make([]sourceCoverage, 0, len(rows))
 	for _, row := range rows {
 		coverage = append(coverage, sourceCoverage(row))
@@ -66,14 +66,14 @@ func (a *api) runDiagnostics(c fiber.Ctx) error {
 	}{RunID: id, Reasons: []workReason{}, Routes: []runRoute{}}
 	err = pgx.BeginTxFunc(c.Context(), a.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		ctx := c.Context()
-		q := v2queries.New(tx)
+		q := queries.New(tx)
 		run, err := q.GetCollectionRun(ctx, id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return collection.ErrNotFound
 		} else if err != nil {
 			return err
 		}
-		rows, err := q.CollectionRunReasons(ctx, v2queries.CollectionRunReasonsParams{RunID: id, RequestClass: collectors.Class(run.Kind)})
+		rows, err := q.CollectionRunReasons(ctx, queries.CollectionRunReasonsParams{RunID: id, RequestClass: provider.Class(run.Kind)})
 		if err != nil {
 			return err
 		}

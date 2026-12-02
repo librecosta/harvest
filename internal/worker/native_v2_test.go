@@ -18,11 +18,11 @@ import (
 
 	"github.com/librecosta/harvest/internal/center"
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
+	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/registry"
 )
 
@@ -74,7 +74,7 @@ func TestNativeV2CenterAndTwoWorkers(t *testing.T) {
 			Region: "US", EgressSet: "INTL", EgressGroup: worker.Name, Enabled: true}, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := networks.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.Name, Class: collectors.SteamWebAPI,
+		if _, err := networks.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.Name, Class: provider.SteamWebAPI,
 			WindowSeconds: 3600, Requests: 7200, Burst: 1, Concurrency: 1, TimeoutSeconds: 2, MaxAttempts: 1, CooldownSeconds: 2,
 			Enabled: true}, 0); err != nil {
 			t.Fatal(err)

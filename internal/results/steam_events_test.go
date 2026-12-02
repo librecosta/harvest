@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
 	"github.com/librecosta/harvest/internal/provider"
@@ -55,8 +54,8 @@ func TestNativeSteamEventResults(t *testing.T) {
 	app := strconv.FormatUint(2_000_000_000+uint64(time.Now().UnixNano())%1_000_000_000, 10)
 	write := func(requested string, upstream eventWire, when time.Time, partial bool) {
 		t.Helper()
-		req := collectors.Request{Provider: "steam", Kind: "steam.events", Key: app, Scope: collectors.Scope{Language: requested}}
-		result, err := collectors.Collect(ctx, req, upstream)
+		req := provider.Request{Provider: "steam", Kind: "steam.events", Key: app, Scope: provider.Conditions{Language: requested}}
+		result, err := provider.Collect(ctx, req, upstream)
 		if err != nil || result.State != "succeeded" || len(result.Sections) != 1 {
 			t.Fatalf("fixture collection failed: %s %v", result.State, err)
 		}

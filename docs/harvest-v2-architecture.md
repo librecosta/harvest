@@ -1,447 +1,72 @@
-# Harvest V2 — Architecture & Implementation Contract
-
-**阶段：V2-A 架构定稿候选 / V2-B 实施依据**
-
-**主仓库：`librecosta/harvest` · `develop`**
-
-**目标：低维护、按业务周期完整采集、容量可预测的分布式业务采集器**
-
-本文汇总 LibreCosta 已讨论的 Harvest V2 架构，并给出剩余调度、网络、持久化和同步机制的具体实施方案。用户已同意进行破坏性源码、API 与 Schema 变更；V1 兼容不再是目标。文中明确标注的建议周期、限流参数与保留期是初始配置建议，不是上游保证或固定业务约束。实施时以本契约为新架构依据，保留现有真实采集能力，不继承 V1 已废弃的设计要求。
-
-## 1. 目标、范围与三个阶段
-
-Harvest 是 LibreCosta 的业务采集基础设施，不是任意资源注册、任意任务描述和任意 Capability 调度平台。其核心职责只有：
-
-1. 从登记的产品接口获取需要采集的全部业务来源，持久化并整理去重。
-2. 按明确的业务采集类型和统一周期生成采集批次。
-3. 根据实际网络预算、节点容量和剩余工作量，将有界工作分配给 Worker。
-4. 获取、验证和规范化真实上游数据，保存当前有效结果及必要的短期同步记录。
-5. 通过私有接口向各区域产品提供数据；产品独立持久化、运营与分析。
-
-运营人员通常只需配置产品接口、采集计划、Worker/网络节点及限流规则。新增、删除游戏或网站不需要逐对象登记 Target、创建计划或执行人工准入。只要产品接口返回了该来源，它就属于采集范围。产品自身业务身份、发布、分类和区域合规由产品管理。
-
-实施节奏只有三个阶段：
-
-| 阶段 | 交付范围 |
-|---|---|
-| V2-A — Architecture & Contract | 本文：架构、协议、调度、存储、网络和实施边界。 |
-| V2-B — Core Reconstruction | 一次完成新版 Harvest Center、Worker、数据库、Provider、业务调度、限流和结果接口；完成真实可运行的原生集成验收。 |
-| V2-C — Product Integration | 一次完成 GoFurry、Admin 接入、区域结果消费、真实开发环境迁移和全量周期采集验收。 |
-
-V2-B 可以更新 Harvest 仓库中已失效的 `AGENTS.md`、架构说明、旧设计引用和运行手册。旧约束与本文冲突时，以 V2 为准。旧版代码可从 Git 历史参考；无需在新运行时维护 V1/V2 两套业务模型。V2-C 再处理产品及 Admin 的旧耦合，本轮不让旧产品接口决定新版 Harvest 的结构。
-
-## 2. 双区域拓扑与数据所有权
-
-国际站为 LibreCosta 产品主站；Harvest 的唯一逻辑控制中心部署在 CN。初期 Harvest 与 CN 产品可以共用一个 PostgreSQL 18 实例，但 Harvest 拥有独立数据库和账号。无需额外的跨区域 PG 主从复制。
-
-```text
-                     Harvest Center (CN)
-                    ┌──────────────────────┐
-  CN Admin ────────►│ 私有管理 API         │◄──────── INTL Admin
-                    │ Registry / Plans     │
-  CN Product ◄─────►│ Scheduler / Results  │◄───────► INTL Product
-     │              │ Harvest PostgreSQL   │              │
-  CN Local PG       └──────────┬───────────┘         INTL Local PG
-                               │ HTTPS / 私有网络
-                     ┌─────────┴─────────┐
-                  CN Worker          INTL Worker
-                  Direct/Proxy       Direct/Proxy
-```
-
-- Center 主动拉取产品提供的公开业务来源清单；产品主动异步拉取 Center 的采集结果。
-- 各产品的在线请求只读取本区域业务库，不实时查询 Harvest 或跨境 PG。CN Center 暂时不可用时，两个区域产品仍然使用各自已有本地数据。
-- Worker 主动向 Center 领取工作、报告状态和提交结果，不连接数据库；Admin 通过服务 API 管理配置。
-- Harvest 管理产品来源登记、公共来源目录、计划、运行批次、节点、预算、采集结果。GoFurry 管理游戏和网站身份、编辑稿、素材选择、正式发布、分类、地区业务事实、产品统计与变化事件。
-- 用户数据不出境。采集接口只传协议所需的业务来源标识，不传用户、账户、行为、私人内容、个人操作审计。跨境交换限定于允许共享的公共来源数据，不因数据来自外部网站就默认可以交换个人信息或私有信息。
-- 国际主站的人工内容同步如果后续需要，单独设计产品层公开内容同步，不通过 Harvest 复制完整产品数据库。
-
-单中心的取舍是采集控制存在单一可用性依赖，但不会变成产品在线服务依赖。V2-B 应测量真实 Center↔Worker 链路延迟、带宽和超时行为，不根据部署地区直接假定性能。初期不建立第二个独立 Harvest，不引入 Kafka、Redis 队列或其他消息中间件。
-
-## 3. Domain、Provider、Collection Kind
-
-### 3.1 业务边界
-
-```text
-Game Domain
-  Steam Provider
-    Details / Assets / Events / Players
-    Catalog discovery（独立发现业务，见 3.3）
-  itch.io Provider（未来接入）
-Site Domain
-  Web Provider
-    HTTP / DNS / TLS / Robots / Sitemap / RDAP / Assets
-```
-
-Domain 是业务组织方式；Provider 是编译期已知的来源实现；Collection Kind 是可统一配置周期的实际采集业务。结果数据类别与采集任务不是同一个概念。例如一次 AppDetails 请求可以产生 Details、Media、Rich Details、Price 等独立结果，不因此发出多次请求。
-
-计划按 `provider + kind + 必要的全域范围` 建立，不按 AppID、URL、产品成员创建。不同计划可以共享同一上游请求预算。一个 Provider 定义自己的输入、工作项和结果 Go 类型；新 Provider 复用同一调度、网络、存储及同步机制。保留简单的编译期分发入口即可，无需新的动态 Offer 协商、任务 DSL 或通用 Capability Registry。
-
-### 3.2 已有采集能力的保留清单
-
-V2 重构以经过验证的现有实现和测试为基线，不以旧文档中某个历史版本的字段列表为上限。
-
-| Collection Kind | 上游及主要输出 |
-|---|---|
-| `steam.details` | AppDetails 单次请求。基础资料、完整长介绍/About、官网与客服、系统需求、发行文本及精度输入、语言原文和规范化信息、评级、内容描述、平台、免费状态、多市场价格、结构化截图、Movie 和播放源。复用 v3 高保真实现。 |
-| `steam.assets` | StoreBrowse 真实官方图片。现有 17 种角色，包括 Header、Main/Small/Hero Capsule、Library Capsule/Hero/Logo 的标准及 2× 版本、背景、社区图标。保留原始身份、角色、URL、语言及资源变体。 |
-| `steam.events` | Store Events 完整公告：Event/Announcement GID、语言、完整正文、清洗 HTML、纯文本、摘要、标签、发布时间/更新时间、评论和投票数。 |
-| `steam.players` | 当前真实在线人数及观测时间；每小时一个全域采集窗口，真实零值有效。 |
-| `steam.news` | 已有轻量官方 News 实现作为兼容来源能力参考/备用，不与 Events 默认双重采集。是否独立启用由实际产品需求决定。 |
-| `web.http` | HTTP 可达性、响应状态、耗时、重定向、HTML 元数据、技术指纹、已发现资源及 feed 候选；现有 HTTPS 请求能够同时得到的 TLS 信息。 |
-| `web.dns` | 已有 DNS 类型及解析/质量事实；相同域名与解析条件去重。 |
-| `web.tls` | 证书、有效期、验证与协议能力；与 HTTP 已取得的等价观测协调，避免为相同业务数据重复探测。 |
-| `web.robots` | Robots 规则和 Sitemap 发现。 |
-| `web.sitemap` | 有界 Sitemap/Index 摘要与候选，不递归抓取全站。 |
-| `web.rdap` | 注册域、官方注册服务、必要公开注册信息及有效期等摘要。 |
-| `web.assets` | 已发现的图标/Manifest 资源引用、类型、尺寸和摘要；不集中存储媒体文件。 |
-
-Steam Movie ID、Event/Announcement GID 等保持无损字符串；MP4/WebM/HLS/DASH 独立来源、Thumbnail/Full、标准/2× 资源均保留。Steam 请求语言与实际返回语言、商店地区与实际出口不是同一事实。无法可靠推断的语言支持或首次可用时间保持 Unknown，不能因重构重新制造不真实数据。
-
-保留现有响应读取与解析的必要技术预算，基于实际合法样本调整；不要将历史 8/4/22 产品展示上限或 30/12 等来源容量限制变成新版采集范围或产品容量限制。来源数据超出字节预算时如实报告部分/截断；本轮不声称覆盖 Steam 全部潜在 CDN 资源。
-
-### 3.3 Catalog 发现能力
-
-现有 `steam.catalog` 使用有认证的 IStoreService/GetAppList 分页发现来源。它与「对已收录游戏的全部来源执行周期采集」不同。V2 保留实际有价值的 SDK 调用、身份、分页与结果解析；如果启用，作为 Steam 自己的独立目录发现流程，使用独立或实际共享的合法请求预算。不要默认启动全 Steam Catalog 扫描，不把发现的 AppID 自动加入产品业务采集集合，不让 Catalog 页面任务重新引入逐对象运营注册。GoFurry 的游戏发现/录入耦合留到 V2-C 对接。
-
-## 4. 产品来源登记与全量同步
-
-### 4.1 登记模型
-
-`product_sources` 每条记录对应一个产品、区域、Provider 和内部来源接口。字段包括 UUIDv7、产品键、区域、Provider、接口地址、认证引用、启停/吊销状态、清单版本、最近成功时间和最近同步结果。
-
-初期 GoFurry 只需四个来源登记：CN Steam、INTL Steam、CN Web、INTL Web。未来 itch.io 增加相应接口，不添加每个游戏的登记。
-
-输入由 Provider 定义，接口示例：
-
-```http
-GET /internal/v2/harvest/steam
-GET /internal/v2/harvest/sites
-```
-
-```json
-{"app_ids":["434000","1332010","1145360"]}
-```
-
-```json
-{"urls":["https://example.com/","https://example.org/"]}
-```
-
-AppID 采用规范十进制字符串，Web 采用 Provider 明确支持的 URL/Origin 规则；真实不同路径若属于业务语义则保留，现有仅采集 Origin 根路径的能力不得被误报为任意页面抓取。产品不返回自身内部 Game ID、逐对象调度配置、Worker、代理、请求版本或限流设置。分页仅是传输方式，逻辑上返回完整清单；如果采用分页，需要固定清单版本或稳定快照，确保全部页面一致。
-
-### 4.2 同步与归属
-
-`source_members` 记录 `(product_source_id, canonical_source_key)`；可直接按有效成员去重形成 Provider 目录，无需独立的复杂 Target 状态机。
-
-每轮准备阶段获取相关 Provider 的所有有效产品清单；同时开始的多个计划复用同一次在途同步，避免重复调用产品。成功读取、规范化完整清单后，在短事务中替换对应成员关系；只有语义集合变化才增加成员版本。请求失败、分页不完整或整体协议无效时保留最后一次成功清单。合法空集合表示确实移除该接入的全部成员。个别非法来源应明确报告，并按照清单协议的一致性规则处理，不把未经确认的残缺清单当成完整清单覆盖原有成员。
-
-对长期无法连接的产品，继续用最后一次有效清单，展示其同步陈旧状态。初次同步失败且没有缓存则该接入暂时无可用来源，不妨碍其他接入执行。暂停停止为该登记产生新需求；吊销停止需求并撤销其结果访问权限。共享来源仍被其他产品需要时继续采集。已缓存清单不能绕过吊销。
-
-Run 的普通成员变化在下一轮自然生效；安全吊销即时阻止访问及不再获授权的后续执行，已发出的请求允许正常结束，不能因此删掉其他产品仍需的公共结果。
-
-### 4.3 三层去重
-
-1. **目录去重**：同一 Provider 的规范来源只进入一次公共目录，保留各产品成员归属。
-2. **请求去重**：同一实际请求条件和有效采集窗口共享已完成结果或在途工作。一次 AppDetails 同时产出详情、媒体、价格；HTTP 中确实得到的 TLS 事实可以满足同一条件下的 TLS 更新需求。不是依靠内容相似度合并不同市场、语言、解析器或出口语义的请求。
-3. **持久化去重**：展示数据按规范化内容与稳定身份更新；时间采样按真实观测身份幂等，不能按数值去重。
-
-Steam 请求条件由统一计划提供，例如显式 EN/US、ZH-CN/CN、需要时 HK，不自动将语言列表与市场列表做笛卡尔积。Web DNS 以规范域名及解析条件组织；HTTP/TLS 以真实 Origin/端口及必要出口条件组织。公共事实可供 CN/INTL 共享，区域相关观测保留各自条件。
-
-## 5. 配置：数据库为权威，YAML 只负责启动
-
-用户已确认，采集计划、限流、节点管理等运行策略持久化于 Harvest PostgreSQL，并由 Admin 经管理 API 修改。
-
-| 持久化配置 | 内容 |
-|---|---|
-| Product Sources | 产品接口、Provider、区域、认证、启停及吊销。 |
-| Collection Plans | Provider、Kind、统一周期、时区、统一请求范围、启停。 |
-| Rate Policies | 请求类别的窗口速率、突发、并发、超时、重试、冷却及实际共享预算。 |
-| Worker / Network Nodes | 节点身份、Worker 归属、出口组、地区、优先级/权重、启停、限流策略引用。 |
-| Retention | 同步缓冲、运行摘要和诊断的保留期；可选原始证据预算。 |
-
-Center YAML 保存监听、独立 PostgreSQL 连接、日志等启动信息。Worker YAML 保存 Center 地址、稳定 Worker 身份、服务凭据和需要留在当地的秘密，例如代理认证和 Steam API Key。数据库管理节点非秘密配置及凭据引用，不在普通 API 返回秘密，不将同一计划同时配置于 YAML 和数据库。产品登记所需的服务认证秘密也应通过现有简单安全的秘密管理方式保存。
-
-管理接口返回当前配置；少量修改使用统一 Revision 或等效并发控制，避免两个区域的 Admin 互相覆盖。计划修改在新 Run 生效；限流收紧、节点暂停及吊销通过 Worker 的例行同步及时生效。Center 记录实际生效版本，Worker 不无限继续使用过期配置授权。无需实现复杂审批、配置发布流水线或热更新中间件。
-
-## 6. Collection Plan / Run / Work
-
-### 6.1 Plan
-
-一个计划对应某种业务类型的全部有效来源。可按固定间隔（例如每小时、每六小时）或指定本地时间（例如每天 02:00）触发，并保存 IANA 时区、锚点及下一计划时间。数据库内统一使用 UTC 时间戳；定时规则按配置时区求值，稳定识别一个计划槽位，避免重启重复触发。跨 DST 的时间处理采用清晰的一致规则并测试；初期 Asia/Shanghai 或 UTC 足够。
-
-建议配置如下，除 Players 每小时为已确认要求，其余由 Admin 配置而不是代码写死：
-
-| Kind | 初始周期建议 | Scope |
-|---|---|---|
-| steam.details | 每日 | 显式市场/语言组合 |
-| steam.assets | 每周（也可每日） | 所需市场/语言 |
-| steam.events | 每日（可单独调频） | 英文、简中请求及真实返回语言 |
-| steam.players | 每小时 | 每个去重 AppID 一次有效采样 |
-| web.http | 6 小时 | 配置的实际观测地区 |
-| web.dns | 每日 | 域名及解析条件 |
-| web.tls | 每日 | HTTPS Origin、必要地区 |
-| web.robots/sitemap/rdap/assets | 独立低频计划，例如每周 | 按各 Provider 步骤实际适用范围 |
-
-不要求所有低频任务同步在同一时刻开始。管理员可以错开不同计划的开始时间；不同请求类别互不阻塞，同一类别共享容量。当前采集范围是全量有效成员，不因容量不足删除来源、不增加逐来源采集许可状态。
-
-### 6.2 Run
-
-计划到期或手动全域运行时生成唯一 Run。准备期间同步来源、归并去重并冻结本轮范围、统一请求条件和计划版本。之后本轮对象总数固定，使成功率、剩余量和历史摘要可计算。普通成员新增/删除在下一轮生效；吊销按照第 4 节处理。
-
-生命周期采用 `preparing → running → finished`，终态结果为 `completed / partial / failed / cancelled`。等待配额、冷却、网络节点离线只是运行原因和可执行性，不扩建为一套复杂状态机。
-
-每个 Plan 最多一个未结束的有效 Run。默认运行窗口为本计划槽位至下一槽位；到窗口截止停止新请求，正在执行的请求可在有界执行时间内收尾。未执行或未成功的工作记录原因，Run 标记部分完成或失败，不把积压无限滚入下一轮。若截止与收尾仍有重叠，下一周期不得与同一计划旧 Run 同时分发，记录冲突或错过槽位。普通周期任务重启后恢复仍有效的 Run；过期周期合并或跳过，不补跑所有错过的旧批次。手动全域运行若已有相同 Plan 活跃 Run，则返回/复用它，而不是再制造一整批重复采集。
-
-Players 是时间序列。每个小时采样窗口独立，保存实际观测时刻及所属窗口；错过的窗口保留缺口，不拿下一小时的真实值填充上一小时。不要求所有游戏在整点同一毫秒访问 Steam。可以将每个 AppID 的一个有效样本作为该小时业务目标；重试同窗口的提交幂等，不能伪造新的历史样本。
-
-### 6.3 Work 与 Worker Task
-
-Run 下保存稳定的待完成业务工作单元（如 AppID + 实际请求条件）。这是本轮可恢复进度，不是长期 Schedule。一个 AppID 在 Details Run 中可能有多个市场/语言请求；在 Players Run 中通常只有一个。Web DNS/Discovery 可能需要多个真实网络调用，独立记录必要步骤成功情况。
-
-Task 是领取时组成的小批执行包，包含 Run、Task/租约身份、已确定 Provider 和 Kind、来源列表、实际请求条件、指定网络出口、配置版本、有效期以及共享额度分配（如适用）。不必把 Task 再扩展为 Job/Attempt/Permit 多层模型。使用 Run Work 的行状态和租约即可支持有界批次；确需 Task 表时只保留批次身份与租约关系。
-
-Task 大小由节点剩余容量、请求数量、预期执行耗时及租约共同决定，不固定领取 1,000 个对象；也不要求为每个网络请求创建永久独立任务。Worker 逐步执行、分批上传结果，Center 持久化确认后推进进度。已确认完成的工作不会因同批次其他对象失败而重复执行。
-
-## 7. 调度、容量与公平性
-
-### 7.1 调度算法
-
-一次 Run 的工作量由去重后的全量目录和明确的 Provider 请求步骤计算。对固定一次请求的 Steam 步骤可以精确计数；对 DNS 查询、HTTP 重定向、RDAP/Discovery 等多步骤操作使用可解释的估算和实际请求计数。重试同样消耗真实上游预算。
-
-Center 只从活跃 Run 中选择当前可执行的 Work。在 Worker 领取时按可用节点、匹配地区、实际出口限流组、共享预算、剩余工作量和租约分配有界批次。没有可用节点或额度时，工作继续待处理，不消耗网络尝试次数；不以大量失败的 Job 来表示等待。Run 范围全部保留，但已领取在途工作受 Worker 处理能力和有界批次限制。
-
-同一上游类别存在多个活跃 Run 时，先看有效窗口和新鲜度要求，再公平分配工作。Players 等时间敏感采样不能被低频 Assets 长时间挤占；低频计划也不能永久饥饿。初期采用简单的按剩余窗口/截止时间与公平轮转的调度即可，必要时配置少量业务优先级或预算份额，不引入动态打分系统或每来源权重配置。容量不足时，下一轮在该类型范围内优先此前未完成、较久未更新的对象，保证轮转公平。连续失败的来源在自身重试预算内处理，避免长期阻塞其他来源。
-
-对已经在当前有效采集窗口获得且来源条件完全等价的数据，可以复用真实观测来完成该业务需求；复用不伪造额外网络请求或观测时间。跨窗口的旧结果不能当作本轮采集成功。尤其 Players 不以旧值完成新小时采样。
-
-### 7.2 容量计算
-
-容量预测至少包括：本轮各请求类别的需求量、实际可用出口和 Worker、配置速率、可用并发、真实响应耗时、共享每日额度及剩余运行窗口。以近期运行测量修正估计，并为失败重试保留合理余量。冷启动暂无数据时明确显示估算。
-
-单个出口某类请求的名义速率不超过配置限流与并发/耗时共同决定的能力；多个出口的容量只有在真实独立且上游预算允许时才可相加。存在账户或服务级限制时取所有适用约束的共同可用容量。不能简单使用 Worker 数 × 限流速率。
-
-例如 1,000 款 Steam 游戏每小时 Players 需要 1,000 次成功请求，即每日 24,000 次，不含重试及其他业务。某节点限制 30 次/min、并发 1、平均响应 5s，则实际名义容量最多约 12 次/min、720 次/h；仅凭 30 次/min 判断能够完成是错误的。此前 31 款开发游戏的本地共享 Web API 日额度曾配置为 100，这只是当时本地配置；31 × 24 = 744 次 Players/日已超过该配置，不应沿用为 V2 默认正式额度。
-
-计划配置应显示需求、可提供容量、预计完成时间和超额原因。容量不足不阻止游戏录入、不缩减本轮范围；运行只能在合法预算内尽力完成。不得承诺第三方响应或每轮 100% 成功。通过真实成功覆盖率、未完成范围、最久未更新对象、预算等待、冷却和实际吞吐判断是否需要调整计划或资源。
-
-## 8. Network Manager 与限流
-
-### 8.1 网络节点与请求类别
-
-Worker 是执行进程；Network Node 是实际直连或代理路径；Egress Group 表示共享同一实际出口预算的路径。两个代理地址若使用同一公网 IP，应共享同一个限流组，不能重复计算额度。固定节点归属一个 Worker 是初期简单方案，可有多个 Worker、多个出口；不预先建设复杂的动态节点接管。
-
-请求类别来自实际 Provider 上游接口：
-
-| 请求类别 | 主要使用者 |
-|---|---|
-| Steam Storefront | AppDetails、Store Events |
-| Steam Web API | StoreBrowse、Players、备用 News；Catalog 按真实接口/账户约束计入 |
-| Web HTTP | HTTP、TLS 及相关网站资源请求 |
-| DNS Resolver | DNS 请求 |
-| RDAP | 注册服务和必要的 Bootstrap 请求 |
-| 未来 itch.io | 按实际接口与限制设计 |
-
-类别划分以真实共享上游限制为准，不因不同 Kind 自动获得独立额度。Web 请求还应保护同一目标站点并发、尊重其明确限制。网络出口地区、Steam 商店地区、内容语言始终独立。
-
-### 8.2 数据库限流策略
-
-Rate Policy 表达窗口请求额度（例如 5 分钟 N 次）、突发、并发、请求超时、重试次数/退避、风控冷却；有真实账户级或全局限制时另保存其共享速率与每日预算。选择简单的令牌桶/平滑节流实现，明确窗口参数的实际语义；如果承诺严格滚动窗口上限，则算法必须满足该上限，不能用平均速率掩盖突发超限。
-
-旧 Game Collector 配置的 Storefront 180/5min、Official API 240/5min、burst 1、timeout 10s、max_attempts 2、base_delay 5s、cooldown 300s 是历史参考，不是 Steam 当前通用许可、风控阈值或本轮强制默认值。V2-B 不采用虚假的 100 次日额度或其他未核实的官方额度；按实际配置、账户许可和环境测量确定。网络请求超时从实际请求开始计算，独立于批次等待时间和租约；不继承 V1 五秒 Permit/五分钟 Job 的不合理耦合。
-
-### 8.3 本地限流与共享额度
-
-取消每次请求向 Center 远程申请 Permit。Center 统一管理策略与节点归属，Worker 维护对应 `(egress_group, upstream_request_class)` 的本地限流器。每次真实请求（包括重试、重定向、必要 Bootstrap）在发出前消耗对应额度；Provider 与 SDK 不绕过受控网络执行器。
-
-一个限流组在任一时刻只有一个执行所有者。固定归属、有效运行授权和任务租约足够实现初期防重；如果更换执行者，旧授权必须到期或被确认停止。重启不能重置已消耗的预算、近期节流状态或有效冷却。可采用最小本地持久化状态/中心保守恢复规则，不要求独立 Worker 数据库。
-
-需要跨出口共享账户/服务额度时，Center 在领取工作时分配小额、短期的预算份额。对共享每日预算记录预留/使用/未使用返还，只有明确确认未使用的份额可返还；失联后未知部分保守计入已消耗，不能重复发放。每日额度按实际限制规定的时区窗口计算；分配不得跨过其有效期。对于共享速率，给各执行者分配不超过总上限的速率和突发份额，或采取单一执行所有者，不能只管每日总量。没有真实共享上限的场景不人为增加复杂账本。
-
-节点间分配以地区兼容、健康、剩余预算与处理能力为基础，简单轮转即可，可按明确配置的容量差异选择。上游 429、拒绝或明确封禁触发对应限制范围的冷却，遵守 Retry-After 和配置退避；不通过切换 IP 绕过限制。网络故障可以转交其他合规可用节点，但保留实际出口并且不得把来源条件不等价的结果混成同一观测。普通暂态失败做有限重试；配额等待、节点不可用本身不算一次实际请求失败。
-
-## 9. Worker 与 Center 协议
-
-同一个 Go 程序提供 `harvest serve --config ...` 与 `harvest worker --config ...`；本地单机可同机运行两者。Worker 无业务数据库，不直连产品库。
-
-建议内部接口（路径为可直接实施的语义示例，可按仓库实际路由规范调整）：
-
-| 接口 | 用途 |
-|---|---|
-| POST `/internal/v2/workers/heartbeat` | 注册/更新稳定 Worker、健康、节点、正在执行批次、续租，获取有效配置和停止指令。 |
-| POST `/internal/v2/workers/claim` | 按可执行节点及剩余容量领取有界批次与必要共享额度。 |
-| POST `/internal/v2/workers/results` | 分批提交结果、实际请求统计、已完成步骤及预算结算。 |
-
-使用普通受认证 HTTP(S)，私有网络可用时优先；无须 WebSocket、RPC 框架或消息队列。Center/Worker 使用一个明确的 V2 协议版本，版本不匹配给出可诊断错误，不维护通用 Offer 协商。
-
-Worker 领取任务后由 Provider 按明确的业务请求类型执行，在本地处理节流和必要重试，并将结果分批提交。每个工作单元有稳定执行身份，租约及代次用于防止失联 Worker 重复写入。中心确认后才视为已完成；相同提交重试得到幂等回执，不重复存储或扣费。失联时可在有效租约/分配额度内有限继续，暂存未确认结果；达到授权或暂存边界停止新请求。Worker 恢复后重传；租约失效后未确认工作可重新领取。已经确认成功的步骤不因同批其他步骤失败而重做。Center 不接受失效代次写入；重新执行的观测必须标记真实时间。普通请求失败、成功零值、明确空结果、部分结果要准确区分。
-
-保留基础边界保护：认证、固定 Provider 上游和安全 URL/网络执行、秘密隔离、超时、响应大小、幂等及租约。产品登记的内部接口允许明确配置的可信私有服务地址；Web Provider 对公网目标的访问与内部产品同步是两个不同的网络信任边界，继续避免 SSRF/任意私网探测、恶意重定向、无界解压和解析。无需为每个游戏、每个资源额外建立授权审批或通用安全状态机。
-
-## 10. 数据库与持久化
-
-### 10.1 逻辑关系
-
-Harvest 使用独立 PostgreSQL 18，Go、Fiber、sqlc+pgx、Goose、UUIDv7 和显式启动配置继续沿用。核心表围绕真实业务关系组织，名称可按最终代码风格确定：
-
-| 逻辑关系 | 所有内容 |
-|---|---|
-| `product_sources` / `source_members` | 产品登记与当前完整来源成员集合、同步状态。 |
-| `collection_plans` | 全域业务周期配置与触发进度。 |
-| `collection_runs` | 采集窗口、计划版本、范围、完成率及摘要。 |
-| `run_items` | 本轮待完成工作、必要步骤、租约、结果及失败原因。 |
-| `workers` / `network_nodes` / `rate_policies` | 真实节点归属、配置、状态及限流。 |
-| `current_results` | 当前有效来源结果、最近确认、最后采集状态。 |
-| `result_buffer` | 产品短期增量同步记录，包括必要的不变确认及样本。 |
-| 必要共享预算记录 | 只为真实共享限额服务。 |
-| 可选 `raw_evidence` | 有界调试证据，默认关闭。 |
-
-`current_results` 可指向不可变的内容记录；相同正文、图片引用集合、公告正文不在 current 和 buffer 重复存储完整内容。Buffer 内的变更记录应指向不会提前被删除的内容版本；只有同步仍需要时才保留旧版本，不创建永久历史档案。亦可采用等价的自包含短期增量记录。选择较简单且可复核的实现，避免为了追求所有数据通用化而新增多套实体、Scope Registry、Hash Registry 或专属历史引擎。
-
-### 10.2 当前状态、变化、采样的实际职责
-
-上一版设计已收敛：Harvest 不长期持有 Changes/Samples 分析仓库。它只负责 Current 和可靠的短期结果交换。GoFurry CN/INTL 分别持久化需要的业务历史。
-
-| 数据 | Harvest 行为 | 产品长期价值 |
-|---|---|---|
-| 游戏名称、长介绍、开发/发行商、官网、系统需求、评级、语言 | 当前有效值，内容相同不重复存完整正文 | 展示；语言通常只保留当前 |
-| 官方图片、截图、视频 | 按真实素材身份与变体更新当前来源集合 | 统一游戏素材库及人工采用快照由产品保留 |
-| 官方公告 | 按文章与真实语言稳定身份维护；重复采集更新现有记录，正文改变更新内容；互动计数仅最新值 | 新闻文章本身有内容价值；不需要长期全文版本或点赞历史 |
-| 价格、发行、免费状态、平台 | 当前事实 + 短期变化/确认记录 | 产品形成历史价格、发行事实、六类既有 Game Detector 等语义变化 |
-| 在线人数 | 最新有效值 + 每小时真实样本进入短期 buffer | 产品保留有价值的小时/每日统计、最高、平均、覆盖率 |
-| 网站标题、描述、Header/DNS/RDAP/Robots/Sitemap/资源 | 当前必要规范化内容，不归档完整原始页面或全部重复响应 | 展示与当前技术信息 |
-| 网站可达性、耗时、IPv6/TLS1.3/HTTP2/HSTS/CSP 等 | 当前有效结果和必要短期观测/确认 | 产品保留已有功能所需的每日事实、技术采用率、有限变化与性能统计 |
-| Run/Work 诊断 | 短期记录、批次摘要 | 采集运营排障，不是大数据平台 |
-
-必须区分当前报价与真实观测确认：即使价格未变化，本日成功观察仍需通过轻量记录交给产品，供 R4 日事实区分未变化与未采集。长介绍相同则无需重复发正文；只在产品确实需要新鲜度或覆盖率时传递轻量确认。在线人数或网站性能样本即使数值相同也具有独立时间身份。失败不是成功零值，不用旧值伪造当日样本，不因失败或来源字段缺失清空 Last Known Good。合法完整空结果可以更新相应集合，公告在最新有限分页中没有出现不等于文章被删除；截断/部分结果不授权删除未覆盖素材。产品长期历史和已发布快照与 Harvest 短期清理独立。
-
-### 10.3 语义身份与去重
-
-结果以 `provider + canonical_source_key + section + relevant source conditions` 为稳定业务身份，保留实际市场、语言、观察时间、出口和数据质量。只把会影响真实结果的条件加入身份；实际执行出口仍作为归属记录。不同产品不复制等价的公共当前结果。
-
-对展示内容以规范化语义计算 Hash，而非整个 HTTP 原文；不把观测时间、无语义 CDN 缓存参数、无意义顺序变化当作业务更新。真正不同的图片角色、标准/2× 变体、内容语言及价格货币不可错误合并。公告正文和互动状态可分别更新，不为每次互动变化保存全文。对时间序列以稳定工作/采样身份去重重传，而不是以数值 Hash 合并不同小时。
-
-结果公共外层为明确的 Provider、来源、section、语义身份、观察时间、接收时间、状态、数据及必要来源条件；内部数据使用各 Provider 的 Go 类型。不允许产品注册任意结果 Schema。仅保留必要的 V2 API/数据契约版本与解析规则标记，不继续支持旧版任意 Offer 版本。
-
-## 11. 产品结果消费：Snapshot + Cursor
-
-CN 与 INTL 各自在本地保存消费游标和业务数据，独立更新，不需要同时提交。Harvest 不直接访问任何产品数据库，也不需要每个消费者实时 ACK 才能继续采集。
-
-建议接口：
-
-```http
-GET /internal/v2/results/{provider}/snapshot
-GET /internal/v2/results/{provider}?after=<cursor>&limit=<n>
-```
-
-产品凭服务身份读取其已登记、获准共享的来源范围。新增来源、撤销成员、清单版本变化可见；Provider 结果中不泄漏其他产品目录归属、秘密或个人信息。已保存结果与来源成员仍是独立概念。
-
-- 首次连接：取得当前结果的分页 Snapshot，记录起始提交水位和成员版本。页内使用稳定的来源身份 Keyset，结果携带自身版本/位置；继续拉取该水位之后的增量，并按实体版本幂等更新，以覆盖扫描过程中新增、修改或删除。成员版本变化或起始水位已被清理时，明确重新获取，不假装旧快照仍完整。无需持久化长期的复杂 Consumer Generation/ACK/Reset 状态机。
-- 持续连接：增量按真正提交顺序读取，使用简单的事务内序号机制（例如单一/按 Provider 提交头串行分配；实现需证明无并发提交漏读），不能仅凭 UUIDv7、普通序列或时间戳推断提交先后。当前结果更新、同步记录、已完成工作确认在同一事务内写入。客户端先在本地事务写入业务结果，再同时推进本地游标。重传幂等，旧版本不能覆盖更新结果。
-- 新增成员：即使该公共来源早已采集且游标超过旧记录，也应能立即取得现有当前结果。利用清单版本变化触发当前 Snapshot 或等价的成员当前结果拉取，不等待来源下次变化。成功空/撤回用明确语义，不能因一次临时失败当作删除。
-- 长时间离线：游标早于 buffer 最小保留位置时返回明确的 snapshot-required（例如 HTTP 410）。产品重新拉取当前状态，保留本地已有历史并记录实际缺口。恢复不能补造遗漏的小时玩家样本或历史价格。
-
-Snapshot 在有界的读取窗口内保持可恢复；清理与分页同步要么确保必要的记录仍可读，要么明确使快照过期并重试。允许产品重复扫描当前状态，不为离线产品永久固定全部历史。结果采用分页和压缩传输（需要时使用 HTTP 标准压缩），不把整轮长文本塞进单次巨大响应。公开前端请求不依赖 Harvest。
-
-## 12. 历史保留与维护
-
-不建立大数据平台，也不让 Harvest 长期保存各产品的完整分析历史。推荐初期配置：
-
-| 数据 | 初始保留建议 |
-|---|---|
-| 当前有效结果 | 持续保留；不再有任何来源成员时按有界、可解释的清理策略处理 |
-| 同步结果 Buffer（包括样本、变化与必要确认） | 14 天 |
-| 已结束 Run 摘要 | 30 天 |
-| 细粒度 Work 与执行诊断 | 14 天 |
-| 原始 HTTP Evidence | 默认不保存；需要调试时有界启用，按条数、时间、字节限制 |
-
-这些是可调整的初始配置建议，不作为永久写死的限制。依据实际目录规模、每小时玩家样本量、公告正文、跨区同步延迟及数据库体积测量校准。保留期内的同步记录引用的内容不能提前删除；当前有效结果不能被普通历史清理误删。活动 Run、未确认工作及其必要记录也不能被当作过期诊断清理。
-
-维护任务周期性执行有界短事务清理：先清理过期且安全的同步记录及诊断，再清理不再被当前结果/有效同步引用的旧内容；不使用长事务大批 DELETE、级联删除产品历史或为离线消费者无限期保留。清理应可重复执行并报告删除数量及运行失败。原始证据开启时对秘密及个人信息做必要最小化，不存储图片/视频本体或完整网站页面档案。
-
-## 13. 管理与可观测性
-
-V2-B 提供简洁的私有 Management API，覆盖产品来源、清单同步、计划配置、手动全域运行、Run 历史、Worker/网络节点、限流/共享预算和保留策略。Admin V2-C 再接入真实界面，不为 V2-B 单独做管理 UI。
-
-日常运营只有四个区域：产品接入、采集计划、采集节点/限流、采集记录。主要运行指标：
-
-- 产品最近一次全量同步状态、成员数量与去重数量。
-- 每个计划下次运行时间、当前 Run、计划工作量、预计容量、超额原因。
-- 本轮处理进度、成功/部分/失败/未执行数量、最久未更新来源、真实耗时。
-- 按请求类别及出口的已用/剩余额度、有效速率、在途数、冷却和节点健康。
-- 失败原因、有限详情与实际请求统计；结果同步位置与可用范围。
-
-采集日志与统计只保留足够运行诊断的信息，不引入另一个通用观测平台、逐请求永久审计表或多级审批。普通情况下配置好后自动运行，管理员无需维护单个对象。
-
-## 14. V1 删除与工程实施
-
-### 14.1 保留与删除
-
-| 复用的工程成果 | 退出运行时的 V1 机制 |
-|---|---|
-| Steam SDK、AppDetails v3、StoreBrowse、Store Events、Players、Catalog/备用 News 及 Web 的真实解析和安全传输逻辑 | 逐 Target 登记、Binding、对象级 Collection Plan、每 Capability 每对象 Schedule |
-| 完整高保真媒体/详细资料/语言/发行/新闻来源语义及已有可靠测试 | 通用 Capability/Offer Registry、Preview Namespace、版本协商与兼容 Facade |
-| 内容语义去重、Last Known Good、来源身份、真实样本语义 | 四层 Bucket 运营模型、逐请求远程 Permit、固定五分钟 Job Lifetime、五秒网络 Permit |
-| 必要的租约、幂等、Worker 健康、共享预算和有界清理 | 旧 Job/Attempt/Permit 多层生命周期、复杂 Consumer ACK/Generation/Reset 体系 |
-| Go/Fiber/PostgreSQL/sqlc/pgx/Goose 与原生开发方式 | 长期通用采集历史仓库、无用途的历史版本及大数据平台预留 |
-
-允许重写旧 SQL、迁移历史布局、API 路径、包结构及测试契约。V1 实现和旧运行说明保存在 Git 历史。V2-B 在确认目标和备份可恢复、停止写入后，按已授权范围重建现有 `harvest_dev` 中的 Harvest Schema 并显式应用 V2 迁移。隔离测试使用单独的测试库。V2-C 负责区域产品迁移和消费切换。GoFurry、其他产品和生产数据库均在本次重建范围之外。
-
-### 14.2 建议代码布局
-
-```text
-cmd/harvest/
-internal/center/
-internal/registry/
-internal/collection/
-internal/network/
-internal/worker/
-internal/results/
-internal/database/
-internal/domains/game/steam/
-internal/domains/site/web/
-contracts/
-db/migrations/
-db/queries/
-docs/
-```
-
-具体目录可以遵循现有仓库惯例调整，不为了目录示意造空包。itch.io 只保留接入边界，不提供假 Provider。Center 模块化单体加独立 Worker 进程，数据库统一，Go 类型化协议，无额外运行服务。
-
-### 14.3 V2-B 的一次性实施顺序
-
-在同一个任务中完成新 Schema/配置、产品来源同步、Provider 迁移、Run 调度与网络限流、Worker 协议、结果存储与同步接口、管理 API、原生集成验收。这些是内部工作顺序，不是需要用户逐个确认的新阶段。
-
-V2-B 修改 Harvest `develop`。GoFurry/Admin 提供已有业务能力与后续对接参考。仓库说明和运维手册使用同一套 V2 原生运行命令。显式迁移在 PostgreSQL 18 执行，验证夹具使用独立数据库。私有配置和凭据留在本机。
-
-## 15. V2-B 验收：以业务运行结果为准
-
-使用可控测试上游和少量受控真实 Steam/Web 样本；测试 Fixture 和真实网络结果分别报告。至少覆盖以下六组，集中完成，不拆新阶段。
-
-1. **目录与调度**：两个模拟产品登记同一 AppID/URL 时真正去重；全量清单更新、删除、空集合、失败回退、吊销、分页一致性；新增对象下一轮自动纳入；多个全域 Kind 独立周期；重启恢复，不无限补旧轮次；每小时 Players 保留真实时间槽。
-2. **容量与限流**：模拟 31/1,000 等不同规模，核对请求需求、并发/耗时约束、两个 Worker 与共享出口、真实共享账户额度、不同 Kind 竞争与公平轮转。额度等待不消耗请求尝试，上一轮容量不足不制造无限积压。真实请求计数与配置策略一致。429/拒绝尊重冷却，不绕过上游限制；重启或失联不重复发放额度。容量过载测试证明可控降级，而非仅验证任务最终消失。
-3. **Worker 与可靠性**：真实 Center + 两个原生 Worker、受控小批领取、分批提交、网络暂断、租约到期、部分成功、回执重传、服务重启；已确认进度不重做，未确认工作可恢复，过期代次不覆盖有效结果。
-4. **采集能力**：现有 Steam v3 完整字段、价格、媒体/HLS/DASH、StoreBrowse 标准/2×、完整 Events 与真实语言、Players、Catalog/备用 News 的实际范围；现有 Web HTTP/DNS/TLS/Discovery 的核心数据、真实错误和安全边界。对照现有代码和 R1–R4 文档，不能因简化调度而丢失已经可用的数据。一次 AppDetails 不为每种结果重复请求；HTTP 已获得等价 TLS 信息不做无意义重复探测。
-5. **存储与消费**：相同资料重复采集不产生完整重复正文或无意义内容版本；价格确认与相同数值的每小时采样能被产品真实消费；失败不覆盖当前有效结果；新闻重复和部分来源正确更新；短期同步与并发提交顺序、Snapshot 新成员、离线重连、过期游标和有界清理正确；两个消费者独立落库，无用户数据交换。用模拟消费者验证，无需提前修改 GoFurry。
-6. **可运营性**：配置由数据库管理，修改计划、限流和节点经管理 API 生效。核对运行摘要、失败、剩余工作和预算。验证原生构建、独立测试，以及 `harvest_dev` Schema 重建后的迁移和运行。记录实际吞吐、存储量和跨进程开销，标明跨区测量范围。
-
-最终记录实际代码版本、Schema、运行命令、测试及真实采集范围、测得的容量与当前限制、V2-C 所需契约。实际修改在 `develop` 提交推送；完成后进入 V2-C 之前停止。除非发现真正阻塞业务能力的问题，不自动新增其它阶段。
-
-## 16. V2-C 的边界与最终目标
-
-V2-C 使用新版 Harvest 接口一次完成产品适配与实际开发环境验收：
-
-- GoFurry CN/INTL 提供 Provider 要求的全量来源接口，返回全部有效来源，无逐对象计划登记。
-- 两个区域产品独立消费 Snapshot/Incremental，并映射到原有游戏/网站身份、统一素材库、完整详情、公告和既有 R4 事实。保留人工编辑稿、发布快照、既有业务数据；清理旧的 Harvest 耦合，不能因重构采集接口丢掉产品历史。
-- Admin 接入产品登记、全域 Kind 计划、节点与 IP/请求类别限流、Run 记录及诊断。具体 UI/交互以用户后续指导为准，不自行进行无关视觉改造。
-- 在明确的真实开发库做备份与迁移，实际执行全量有效来源的采集批次与连续 Players 小时周期，核对实际成功、未完成、预算和本地消费情况；开发规模的完整性不代表生产规模已验收。生产更新、旧站全量数据恢复和生产持续采集是后续工作，不包含在 V2-B。
-
-最终运营验收：新增游戏、绑定有效来源或新增站点后，无需手工建立采集计划；到下个对应业务周期自动纳入。不同数据频率互不混淆，实际网络请求受业务预算约束。上游故障和配额不足可解释、可控，不积压无限 Job；产品脱离 Harvest 仍可读取已有本地数据。配置完成后能够长期低维护运行。
-
----
-
-## 实施参考与已核实基线
-
-- Harvest `develop`（本次架构对照基线 `526a7b38888133e2578d9b468f336bdd6a145cd5`）：`internal/provider/steam*.go`、`web*.go`、`internal/execution/`、`internal/egress/`、`docs/steam-r1-b-storebrowse-assets.md`、`docs/steam-r2-a-details-v3.md`、`docs/steam-r3-a-store-events.md`、`docs/harvest-v0.1-a3-observation-change-stream-retention.md`、`docs/harvest-v0.1-b2-web-discovery-enrichment.md`、`docs/harvest-v0.1-d3-a2-b-steam-catalog-acceptance.md`。
-- 旧站 `gofurry/gofurry-nav-site` `dev`（此前核实 `27d4c1db`）：Game Collector V2 Storage Contract、Game/Nav Collector 示例配置、`docs/historical-facts.md`、`docs/change-intelligence.md`、`docs/public-insights.md`。旧站的当前状态、语义变化与真实数值采样分离思想值得继承；示例配置不等于真实生产运行参数。
-- GoFurry：`docs/steam-restoration-final-parity.md`、`docs/steam-r4-a-facts-changes.md`、`docs/development-data-initialization-20261124.md`。此前开发采集报告的 31 款游戏、100 次日预算是历史运行证据，不是今天实时数据库或上游额度。
-
-[V2-B 验收记录](harvest-v2b-acceptance.md)记录实现版本、迁移结果、Windows 原生运行和实际测量范围。Worker 和采集计划的实际预算、周期及保留配置由 Center 数据库管理。
+# Harvest execution and results
+
+Center synchronizes the complete product inventory using an origin-bound
+credential. A valid list replaces membership atomically. A failed fetch keeps
+the last successful list. Plans freeze normalized sources and conditions.
+Scheduled, manual and prefill executions share equivalent in-flight work or
+compatible results. Prefill can address a source before registration without
+expanding another product's visibility.
+
+Workers advertise their actual paths and claim work over authenticated HTTP.
+Boot identity, heartbeat, egress ownership and Work lease generation fence
+execution. Acquisition records actual worker, egress, timing and outcome.
+Center validates submissions and commits accepted sections, settlement and
+receipt together. Retried receipts do not apply results twice.
+
+## Quota and routing
+
+Markets and languages are independent of product region and physical egress.
+Steam uses the configured INTL set. Web content can use Auto. A fixed Web
+region or set constrains retries. Recent success influences route selection.
+Denial, throttling, certificate validation and Robots retain their own semantics.
+
+The SQL ledger attributes requests to the group and shared quota windows
+containing `reserved_at`. Unsettled grants count against concurrent slots
+until their execution deadline. `request_until` fences new requests. A
+request already admitted can finish across a quota boundary subject to its
+request timeout and Work, grant and Worker authorization deadlines.
+Matching routes, a temporary wait and a policy too small for the operation
+are distinct outcomes. Forecasts incorporate sustainable policy capacity and
+compatible reusable evidence.
+
+## Provider operations
+
+| Kind | Upstream evidence |
+| --- | --- |
+| Steam Details | AppDetails yields presence, rich descriptions, market price, screenshots and movie variants in one acquisition. |
+| Steam Assets | StoreBrowse app assets and official image variants. |
+| Steam Events | Localized Store Events articles and interactions keyed by announcement GID. |
+| Steam Players | Steam Web API current players. Each live hourly slot stands on its own, including a reported zero. |
+| Web HTTP | HTTP status, bounded HTML head metadata, icon references, technologies and compatible TLS evidence. Scoped requests respect Robots. |
+| Web DNS | Public DNS observations by record family. |
+| Web TLS | Actual public endpoint certificate observation. Compatible HTTP evidence can satisfy the work. |
+| Web RDAP | IANA bootstrap selects the appropriate registration registry. |
+
+The static Provider definitions own source and condition normalization, request
+class, maximum use, execution and result section coverage. The egress
+session mediates upstream traffic. A bounded HTML body can still yield valid
+head, HTTP or TLS evidence. Unobserved fields retain their last known good values.
+
+## Evidence retained by consumers
+
+Steam Details and StoreBrowse are complementary. Details retains presence of
+release, compatibility and price fields along with the store's screenshot and
+movie links. StoreBrowse retains distinct original and 2× artwork slots. A
+movie can supply MP4, WebM, DASH or HLS without having to supply all of them.
+The Store Events projector distinguishes article evidence from interaction
+counts and identifies real language independently of requested localization.
+
+Web follows bounded same-site and canonical redirects and verifies public
+addresses on each network hop. HTML title, descriptions, icon references and
+Open Graph metadata can survive a truncated response. TLS reuse requires
+compatible observed geography. The proxy byte cap is a local transport
+resource limit, separate from upstream request budgeting.
+
+## Persistence
+
+The result store holds latest evidence, content addressed by semantic hash and
+a bounded change buffer. Snapshot pagination produces a consistent boundary for
+incremental polling. Membership changes and aged-out cursors trigger a new
+snapshot. GoFurry projects results and applies its regional cursor in a single
+transaction. Admin owns operator identity, CSRF and audit, then forwards
+supported operations to Center.

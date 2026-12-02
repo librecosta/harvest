@@ -10,4 +10,8 @@ egress:
     - name: "local"
       mode: "direct"
       direct_region: "cn"
-# steam_catalog_key belongs only in private Worker configuration.
+
+# Optional Go process settings. Set a soft memory limit for the deployment.
+# runtime:
+#   gc_percent: 100
+#   memory_limit_mib: 512

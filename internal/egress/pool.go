@@ -24,10 +24,9 @@ type endpoint struct {
 }
 
 type transportKey struct {
-	endpoint, profile, namespace, capability string
-	fixture                                  bool
-	network                                  *FixtureNetwork
-	contextTimeout                           bool
+	endpoint, profile, operation string
+	fixture                      bool
+	network                      *FixtureNetwork
 }
 
 type cachedTransport struct {
@@ -36,6 +35,7 @@ type cachedTransport struct {
 }
 
 type Pool struct {
+	robots        map[string]cachedRobots
 	mu            sync.Mutex
 	profiles      []ProfileConfig
 	endpoints     map[string]*endpoint
@@ -175,7 +175,7 @@ type reservation struct {
 	maxBytes  int64
 }
 
-func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned string, excluded []string, wireBudget int64) (reservation, error) {
+func (p *Pool) reserve(plan Plan, source Source, operation string, wireBudget int64) (reservation, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.draining {
@@ -195,9 +195,6 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 	var direct *Advertisement
 	busy := false
 	for _, candidate := range plan.Paths {
-		if slices.Contains(excluded, candidate.ID) || (pinned != "" && candidate.ID != pinned) {
-			continue
-		}
 		if candidate.Profile != profile.Name || (candidate.State != "healthy" && candidate.State != "degraded") {
 			continue
 		}
@@ -244,7 +241,7 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 		}
 		path = *direct
 	}
-	key := transportKey{path.ID, plan.Profile, namespace, capability, source.Fixture, source.FixtureNetwork, source.ContextTimeout}
+	key := transportKey{path.ID, plan.Profile, operation, source.Fixture, source.FixtureNetwork}
 	entry, ok := p.transports[key]
 	if !ok {
 		if len(p.transports) >= 256 {
@@ -258,7 +255,7 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 		if target != nil && source.CanonicalWebRedirect && source.FixtureNetwork == nil {
 			routedLookup = newProxyResolver(target).lookup
 		}
-		entry.transport = routeTransport(target, source.Fixture, source.ContextTimeout, source.FixtureNetwork, routedLookup)
+		entry.transport = routeTransport(target, source.Fixture, source.FixtureNetwork, routedLookup)
 	}
 	entry.used = now
 	p.transports[key] = entry

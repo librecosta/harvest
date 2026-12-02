@@ -17,7 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"uuid"
 )
 
 // Client is the only network service given to a compiled Provider.
@@ -25,75 +24,58 @@ type Client interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-type Intent struct {
-	OperationID uuid.UUID `json:"operation_id"`
-	Profile     string    `json:"profile"`
-	PathID      string    `json:"path_id"`
-	Origin      int       `json:"origin"`
-	Method      string    `json:"method"`
-	MaxBytes    int64     `json:"max_bytes"`
-	TargetID    uuid.UUID `json:"target_id,omitzero"`
-	Destination string    `json:"destination,omitempty"`
-	RequestURI  string    `json:"request_uri,omitempty"`
-	Previous    uuid.UUID `json:"previous_permit,omitzero"`
-	RDAPStage   int16     `json:"rdap_stage,omitempty"`
+type Request struct {
+	PathID    string
+	Method    string
+	RDAPStage int16
 }
 
-type Grant struct {
-	ID           uuid.UUID     `json:"id"`
-	LeaseMS      int64         `json:"lease_ms"`
-	ExpiresAt    time.Time     `json:"expires_at,omitzero"`
-	RetryMS      int64         `json:"retry_ms,omitempty"`
-	Endpoint     string        `json:"endpoint,omitempty"`
-	LocalTimeout time.Duration `json:"-"`
+type Admission struct {
+	Endpoint string
+	Complete func(Usage)
 }
+
+type Admit func(context.Context, Request) (Admission, error)
 
 type Usage struct {
-	Outcome          string         `json:"outcome"`
-	Bytes            int64          `json:"bytes"`
-	LatencyMS        int64          `json:"latency_ms"`
-	ThrottleSeconds  int32          `json:"throttle_seconds,omitempty"`
-	RetryAfter       time.Duration  `json:"-"`
-	FailureStage     string         `json:"-"`
-	RedirectDigest   string         `json:"redirect_digest,omitempty"`
-	BootstrapAttempt bool           `json:"bootstrap_attempt,omitempty"`
-	Bootstrap        jsontext.Value `json:"bootstrap,omitzero"`
-}
+	Outcome string `json:"outcome"`
+	Bytes   int64  `json:"bytes"`
 
-type Gate interface {
-	Acquire(context.Context, Intent) (Grant, error)
-	Finish(context.Context, uuid.UUID, Usage)
+	ThrottleSeconds int32         `json:"throttle_seconds,omitempty"`
+	RetryAfter      time.Duration `json:"-"`
+	FailureStage    string        `json:"-"`
+
+	Bootstrap jsontext.Value `json:"bootstrap,omitzero"`
 }
 
 type Session struct {
-	pool                  *Pool
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	plan                  Plan
-	source                Source
-	namespace, capability string
-	gate                  Gate
-	target                WebDestination
-	client                http.Client
-	mu                    sync.Mutex
-	pinned                string
-	deferred              time.Time
-	calls                 sync.WaitGroup
-	closed                bool
+	pool      *Pool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	plan      Plan
+	source    Source
+	operation string
+	admit     Admit
+	timeout   time.Duration
+	sent      int32
+	target    WebDestination
+	client    http.Client
+	mu        sync.Mutex
+
+	calls  sync.WaitGroup
+	closed bool
 }
 
 type WebDestination struct {
-	ID              uuid.UUID
-	Origin          string
-	Path            string
-	SteamURI        string
-	SteamCatalogKey string
+	Origin string
+
+	SteamURI string
 }
 
 type responseContextKey struct{}
 type responseContext struct {
-	permit uuid.UUID
-	path   Path
+	session *Session
+	path    Path
 }
 
 func ResponsePath(response *http.Response) Path {
@@ -108,12 +90,9 @@ func responseRoute(response *http.Response) responseContext {
 	return responseContext{}
 }
 
-func (p *Pool) Session(ctx context.Context, plan Plan, source Source, namespace, capability string, gate Gate, target ...WebDestination) *Session {
+func (p *Pool) Session(ctx context.Context, plan Plan, source Source, operation string, timeout time.Duration, admit Admit, target WebDestination) *Session {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Session{pool: p, ctx: ctx, cancel: cancel, plan: plan, source: source, namespace: namespace, capability: capability, gate: gate}
-	if len(target) == 1 {
-		s.target = target[0]
-	}
+	s := &Session{pool: p, ctx: ctx, cancel: cancel, plan: plan, source: source, operation: operation, timeout: timeout, admit: admit, target: target}
 	s.client = http.Client{
 		Transport: s,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
@@ -153,7 +132,7 @@ func (c scopedClient) Do(r *http.Request) (*http.Response, error) {
 	}
 	if s.source.WebMethod != "" {
 		if !s.source.WebTarget(s.target.Origin) || !s.source.webURL(r.URL, s.target.Origin) ||
-			r.Method != s.source.WebMethod || r.URL.RequestURI() != s.firstPath() || r.Response != nil {
+			r.Method != s.source.WebMethod || r.URL.RequestURI() != s.source.InitialPath() || r.Response != nil {
 			return nil, ErrPolicy
 		}
 		return s.webDo(r)
@@ -166,7 +145,7 @@ func (c scopedClient) Do(r *http.Request) (*http.Response, error) {
 }
 
 func safeError(err error) error {
-	for _, safe := range []error{ErrPolicy, ErrBudget, ErrDeferred, ErrUnavailable, ErrResponse, ErrUpstreamBlocked, ErrRobotsUnknown, ErrRobotsBlocked, ErrCandidate, ErrBootstrapRequired, ErrBootstrapReady, ErrBootstrapUnavailable, ErrRegistryMissing, ErrTLSName, ErrTLSExpired, ErrTLSUntrusted, ErrTLSVerify, ErrProxy, context.Canceled, context.DeadlineExceeded} {
+	for _, safe := range []error{ErrPolicy, ErrBudget, ErrDeferred, ErrUnavailable, ErrResponse, ErrUpstreamBlocked, ErrUpstreamUnauthorized, ErrUpstreamForbidden, ErrUpstreamThrottled, ErrRobotsUnknown, ErrRobotsBlocked, ErrCandidate, ErrBootstrapRequired, ErrBootstrapReady, ErrBootstrapUnavailable, ErrRegistryMissing, ErrTLSName, ErrTLSExpired, ErrTLSUntrusted, ErrTLSVerify, ErrProxy, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, safe) {
 			return safe
 		}
@@ -193,7 +172,11 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 		origin = 0
 	}
 	if s.source.WebMethod != "" && (s.source.webURL(r.URL, s.target.Origin) && WebRequestURI(r.URL.RequestURI()) ||
-		r.Response != nil && r.Response.Request != nil && s.webRedirect(r.Response.Request.URL, r.URL)) {
+		s.redirectFrom(r.Response, r.URL)) {
+		origin = 0
+	}
+	policyOrigin, _ := r.Context().Value(robotsCheckKey{}).(string)
+	if policyOrigin != "" && s.source.RespectRobots && s.source.webURL(r.URL, policyOrigin) && r.URL.RequestURI() == RobotsPath {
 		origin = 0
 	}
 	if s.source.FixedPath != "" && (r.URL.EscapedPath() != s.source.FixedPath || r.Method != http.MethodGet) {
@@ -201,9 +184,6 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if s.source.Steam && (r.URL.RequestURI() != s.target.SteamURI || r.Response != nil) {
 		origin = -1
-	}
-	if s.source.SteamCatalog && s.target.SteamCatalogKey == "" {
-		return nil, ErrPolicy
 	}
 	if origin < 0 || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 		(r.Host != "" && r.Host != r.URL.Host) || (r.Body != nil && r.Body != http.NoBody) ||
@@ -226,15 +206,16 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	if headerBytes > 8<<10 {
 		return nil, ErrPolicy
 	}
+	if s.source.RespectRobots && policyOrigin == "" {
+		if err := s.checkRobots(r); err != nil {
+			return nil, err
+		}
+	}
 
 	s.mu.Lock()
 	if s.closed || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return nil, context.Canceled
-	}
-	if time.Now().Before(s.deferred) {
-		s.mu.Unlock()
-		return nil, ErrDeferred
 	}
 	s.calls.Add(1)
 	s.mu.Unlock()
@@ -252,80 +233,39 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 		requestBytes += 800 // Reserve the bounded registry URL before it is known.
 	}
 	wireBudget := requestBytes + s.source.MaxBodyBytes + responseHeaderLimit
-	var excluded []string
-	for range 3 {
-		s.mu.Lock()
-		path, err := s.pool.reserve(s.plan, s.source, s.namespace, s.capability, s.pinned, excluded, wireBudget)
-		if err == nil {
-			s.pinned = path.path.ID
-		}
-		s.mu.Unlock()
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		res, err := s.send(ctx, r, path, origin, stage, requestBytes, cleanup)
-		if err == nil {
-			return res, nil
-		}
-		if !s.source.Replay || !errors.Is(err, errConnect) || ctx.Err() != nil {
-			cleanup()
-			return nil, err
-		}
-		excluded = append(excluded, path.path.ID)
-		s.mu.Lock()
-		if s.pinned == path.path.ID {
-			s.pinned = ""
-		}
-		s.mu.Unlock()
-	}
-	cleanup()
-	return nil, ErrUnavailable
-}
-
-func (s *Session) send(ctx context.Context, r *http.Request, path reservation, origin int, stage int16, requestBytes int64, cleanup func()) (*http.Response, error) {
-	intent := Intent{
-		OperationID: uuid.NewV7(), Profile: s.plan.Profile, PathID: path.path.ID, Origin: origin,
-		Method: r.Method, MaxBytes: s.source.MaxBodyBytes,
-	}
-	if s.source.WebMethod != "" {
-		intent.TargetID, intent.Destination, intent.RequestURI = s.target.ID, r.URL.Scheme+"://"+r.URL.Host, r.URL.RequestURI()
-		intent.Previous = responseRoute(r.Response).permit
-		if intent.Previous == (uuid.UUID{}) && intent.RequestURI != s.firstPath() {
-			s.pool.release(path, 0, nil, false)
-			return nil, ErrPolicy
-		}
-	}
-	if stage != 0 {
-		intent.TargetID, intent.RDAPStage = s.target.ID, stage
-	}
-	if s.source.Steam {
-		intent.TargetID, intent.RequestURI = s.target.ID, s.target.SteamURI
-	}
-	grant, start, err := s.acquire(ctx, intent)
-	if err != nil || grant.RetryMS != 0 {
-		s.pool.release(path, 0, nil, false)
-		if grant.RetryMS > 0 {
-			s.mu.Lock()
-			s.deferred = time.Now().Add(time.Duration(grant.RetryMS) * time.Millisecond)
-			s.mu.Unlock()
-			return nil, ErrDeferred
-		}
+	path, err := s.pool.reserve(s.plan, s.source, s.operation, wireBudget)
+	if err != nil {
+		cleanup()
 		return nil, err
 	}
-	// Keep TTL on the Worker's monotonic clock, measured from before the
-	// permit RPC, so response latency and clock skew cannot extend authority.
-	deadline := start.Add(time.Duration(grant.LeaseMS)*time.Millisecond - 100*time.Millisecond)
-	if s.source.ContextTimeout {
-		deadline = time.Now().Add(grant.LocalTimeout)
+	res, err := s.send(ctx, r, path, stage, requestBytes, cleanup)
+	if err != nil {
+		cleanup()
 	}
-	wire, cancel := context.WithDeadline(ctx, deadline)
+	return res, err
+}
+
+func (s *Session) send(ctx context.Context, r *http.Request, path reservation, stage int16, requestBytes int64, cleanup func()) (*http.Response, error) {
+	s.mu.Lock()
+	if s.sent >= s.source.MaxRequests {
+		s.mu.Unlock()
+		s.pool.release(path, 0, nil, false)
+		return nil, ErrBudget
+	}
+	admission, err := s.admit(ctx, Request{PathID: path.path.ID, Method: r.Method, RDAPStage: stage})
+	if err != nil {
+		s.mu.Unlock()
+		s.pool.release(path, 0, nil, false)
+		return nil, err
+	}
+	s.sent++
+	s.mu.Unlock()
+	wire, cancel := context.WithTimeout(ctx, s.timeout)
 	var metadataBytes int64
 	var wireStarted time.Time
 	finish := func(u Usage, networkErr error, reached bool) {
 		cancel()
-		u.BootstrapAttempt = stage == RDAPBootstrap
-		u.LatencyMS = min(MaxPermitTime.Milliseconds(), time.Since(start).Milliseconds())
+
 		var measured string
 		if !wireStarted.IsZero() && ctx.Err() == nil {
 			if u.Outcome == "transport" || networkErr != nil {
@@ -335,7 +275,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 			}
 		}
 		s.pool.releaseMeasured(path, min(path.maxBytes, metadataBytes+u.Bytes), networkErr, reached, measured, time.Since(wireStarted))
-		s.gate.Finish(context.WithoutCancel(ctx), grant.ID, u)
+		admission.Complete(u)
 	}
 	if wire.Err() != nil {
 		finish(Usage{Outcome: "transport", FailureStage: "request_deadline"}, nil, false)
@@ -344,7 +284,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 	metadataBytes = requestBytes
 	if stage == RDAPLookup {
 		domain, err := RegistrableDomain(s.target.Origin)
-		endpoint, endpointErr := RegistryEndpoint(grant.Endpoint, domain)
+		endpoint, endpointErr := RegistryEndpoint(admission.Endpoint, domain)
 		if err != nil || endpointErr != nil {
 			finish(Usage{Outcome: "policy"}, nil, false)
 			return nil, ErrPolicy
@@ -360,16 +300,11 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		WroteRequest:      func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
 	}
 	requestCtx := httptrace.WithClientTrace(wire, trace)
-	if s.source.ContextTimeout {
-		requestCtx = context.WithValue(requestCtx, dialLifetimeKey{}, requestCtx)
-	}
+	requestCtx = context.WithValue(requestCtx, dialLifetimeKey{}, requestCtx)
 	request := r.Clone(requestCtx)
-	if s.source.SteamCatalog {
-		request.Header.Set("X-WebAPI-Key", s.target.SteamCatalogKey)
-	}
 	// HTTP/1's automatic replay requires either an absent body or GetBody.
 	// This EOF-only body is omitted from the wire for GET/HEAD, but prevents
-	// both stale-connection retry branches. Each retry needs a fresh permit.
+	// both stale-connection retry branches. Every request must pass local admission.
 	request.Body = io.NopCloser(strings.NewReader(""))
 	request.GetBody = nil
 	wireStarted = time.Now()
@@ -439,13 +374,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		}
 	}
 	outcome := classify(res.StatusCode)
-	res.Request = r.WithContext(context.WithValue(r.Context(), responseContextKey{}, responseContext{grant.ID, path.path.Path()}))
-	var redirect string
-	if s.source.WebMethod != "" && redirectStatus(res.StatusCode) {
-		if location, err := res.Location(); err == nil && s.webRedirect(r.URL, location) {
-			redirect = RedirectDigest(location.Scheme + "://" + location.Host + location.RequestURI())
-		}
-	}
+	res.Request = r.WithContext(context.WithValue(r.Context(), responseContextKey{}, responseContext{s, path.path.Path()}))
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if s.source.Steam && res.StatusCode >= 200 && res.StatusCode < 300 && media == "text/html" {
 		_ = res.Body.Close()
@@ -513,9 +442,6 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		finish: func(usage Usage) {
 			defer s.calls.Done()
 			defer cleanup()
-			if usage.Outcome == "success" {
-				usage.RedirectDigest = redirect
-			}
 			finish(usage, nil, true)
 		},
 	}
@@ -523,28 +449,6 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 	res.Body = body
 	// The returned response must not expose the private transport request.
 	return res, nil
-}
-
-func (s *Session) acquire(ctx context.Context, intent Intent) (Grant, time.Time, error) {
-	waitUntil := time.Now().Add(MaxPermitTime + time.Second)
-	for {
-		start := time.Now()
-		grant, err := s.gate.Acquire(ctx, intent)
-		if err != nil || grant.RetryMS <= 0 {
-			return grant, start, err
-		}
-		delay := max(250*time.Millisecond, time.Duration(grant.RetryMS)*time.Millisecond)
-		if time.Now().Add(delay).After(waitUntil) {
-			return grant, start, nil
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return Grant{}, start, ctx.Err()
-		case <-timer.C:
-		}
-	}
 }
 
 func retryAfterSeconds(value string) int32 {

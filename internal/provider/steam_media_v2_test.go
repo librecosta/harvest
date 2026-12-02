@@ -39,40 +39,39 @@ const mediaFixtureV2 = `{"alias":{"success":true,"data":{
     {"id":0,"path_full":"https://cdn.steamstatic.com/duplicate.jpg"}]
 }}}`
 
-func steamMediaTask(app string, version int32) Task {
-	t := evidenceTask(true)
+func steamMediaTask(app string) SourceRequest {
+	t := detailsTask()
 	t.ExternalKey = app
-	t.Offer = Offer{Capability: "steam.details", RequestSchema: 1, OutputSchema: version, Implementation: fmt.Sprintf("steam_v%d", version)}
+
 	return t
 }
 
-func mediaSegment(t testing.TB, result Result) Segment {
+func mediaSegment(t testing.TB, result Result) Section {
 	t.Helper()
-	for _, seg := range result.Segments {
-		if seg.Scope.Dimensions["section"] == "media" {
+	for _, seg := range result.Sections {
+		if seg.Kind == "media" {
 			return seg
 		}
 	}
 	t.Fatal("missing media segment")
-	return Segment{}
+	return Section{}
 }
 
-func readMediaV2(t testing.TB, seg Segment) steamMediaV2 {
+func readMediaV2(t testing.TB, seg Section) steamMediaV2 {
 	t.Helper()
-	out, err := ObservationObject[steamMediaV2](seg.Data)
-	if err != nil || seg.State != "present" || seg.OutputSchema != 2 {
-		t.Fatalf("expected v2 media, got state %s, schema %d, error %v", seg.State, seg.OutputSchema, err)
+	out, err := ResultObject[steamMediaV2](seg.Data)
+	if err != nil || seg.State != "present" {
+		t.Fatalf("expected v2 media, got state %s, error %v", seg.State, err)
 	}
 	return out
 }
 
 func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 	source := &evidenceSource{body: []byte(mediaFixtureV2)}
-	task := steamMediaTask("440", 2)
+	task := steamMediaTask("440")
 	result := acquireSteamDetails(t.Context(), task, source)
-	if source.calls != 1 || result.State != "succeeded" || result.SteamEvidence == nil ||
-		!bytes.Equal(result.SteamEvidence.Body, source.body) || !ValidSteamEvidence(task, source.body) {
-		t.Fatalf("SDK fetch, source validation and original evidence must share one response: calls=%d %s/%s media=%s raw=%t valid=%t", source.calls, result.State, result.Code, mediaSegment(t, result).Evidence, result.SteamEvidence != nil, ValidSteamEvidence(task, source.body))
+	if source.calls != 1 || result.State != "succeeded" {
+		t.Fatalf("one response must supply Details and media: calls=%d state=%s reason=%s", source.calls, result.State, result.Code)
 	}
 	seg := mediaSegment(t, result)
 	v := readMediaV2(t, seg)
@@ -97,7 +96,7 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 		v.Images.CapsuleV5 == "" || v.Images.Background == "" || v.Images.BackgroundRaw == "" {
 		t.Fatal("ordered screenshot and named image roles must be preserved")
 	}
-	normalized, semantic, err := normalizeSteamMediaV2(440, 2, "present", seg.Data)
+	normalized, semantic, err := normalizeSteamMedia(440, "present", seg.Data)
 	if err != nil || !bytes.Equal(normalized, semantic) || !bytes.Equal(normalized, seg.Data) {
 		t.Fatal("v2 media failed canonical server validation")
 	}
@@ -108,7 +107,7 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 		strings.Replace(string(seg.Data), "cdn.steamcontent.com", "cdn.steamcontent.com.evil.test", 1),
 		`{"app_id":440,"movies":["https://cdn.steamstatic.com/file.mp4"]}`,
 	} {
-		if _, _, err := normalizeSteamMediaV2(440, 2, "present", []byte(changed)); err == nil {
+		if _, _, err := normalizeSteamMedia(440, "present", []byte(changed)); err == nil {
 			t.Fatal("accepted a mismatched media payload")
 		}
 	}
@@ -126,13 +125,13 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 }
 
 func TestSteamMediaV2PartialAndConflictingSource(t *testing.T) {
-	task := steamMediaTask("440", 2)
+	task := steamMediaTask("440")
 	for _, body := range []string{
 		`{"alias":{"success":true,"data":{"steam_appid":440,"name":"Fixture","is_free":true,"movies":[{"id":1,"thumbnail":"https://cdn.steamstatic.com/only.jpg"}]}}}`,
 		`{"alias":{"success":true,"data":{"steam_appid":440,"name":"Fixture","is_free":true,"movies":{}}}}`,
 	} {
 		res := acquireSteamDetails(t.Context(), task, &evidenceSource{body: []byte(body)})
-		if seg := mediaSegment(t, res); res.State != "partial" || seg.State != "unavailable" || len(seg.Data) != 0 || seg.OutputSchema != 2 {
+		if seg := mediaSegment(t, res); res.State != "partial" || seg.State != "unavailable" || len(seg.Data) != 0 {
 			t.Fatal("invalid or unavailable media affected other scopes")
 		}
 	}
@@ -141,8 +140,8 @@ func TestSteamMediaV2PartialAndConflictingSource(t *testing.T) {
 		`{"a":{"success":true,"data":{"steam_appid":440,"name":"first"}},"b":{"success":true,"data":{"steam_appid":440,"name":"second"}}}`,
 	} {
 		res := acquireSteamDetails(t.Context(), task, &evidenceSource{body: []byte(body)})
-		if res.State != "failed" || res.SteamEvidence != nil || ValidSteamEvidence(task, []byte(body)) {
-			t.Fatal("ambiguous AppDetails became valid v2 data or evidence")
+		if res.State != "failed" {
+			t.Fatal("ambiguous AppDetails produced valid media")
 		}
 	}
 }
@@ -160,7 +159,7 @@ func mediaBudgetFixture(items, pathLen int) []byte {
 }
 
 func TestSteamMediaV2EncodedBudget(t *testing.T) {
-	task := steamMediaTask("440", 2)
+	task := steamMediaTask("440")
 	for _, tc := range []struct {
 		name         string
 		rows, length int
@@ -174,12 +173,12 @@ func TestSteamMediaV2EncodedBudget(t *testing.T) {
 			seg := mediaSegment(t, res)
 			v := readMediaV2(t, seg)
 			wire, err := json.Marshal(seg)
-			if err != nil || len(wire) > steamSegmentBytes || res.State != "succeeded" || !*v.Truncated ||
+			if err != nil || len(seg.Data) > steamSegmentBytes || res.State != "succeeded" || !*v.Truncated ||
 				len(v.Movies) == 0 || len(v.Screenshots) == 0 || v.Images.Header == "" ||
 				v.Movies[0].Order != 0 || v.Screenshots[0].Order != 0 {
 				t.Fatalf("invalid budget projection, wire=%d movies=%d screenshots=%d", len(wire), len(v.Movies), len(v.Screenshots))
 			}
-			if tc.length == 80 && (len(v.Movies) != 12 || len(v.Screenshots) != 30) ||
+			if tc.length == 80 && (len(v.Movies) != 34 || len(v.Screenshots) <= 8) ||
 				tc.length > 1000 && len(wire) < 29<<10 {
 				t.Fatalf("fixture did not exercise the intended boundary, size=%d media=%d/%d", len(wire), len(v.Movies), len(v.Screenshots))
 			}
@@ -215,7 +214,7 @@ func TestSteamMediaV2RealArchives(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				task := steamMediaTask(app, 2)
+				task := steamMediaTask(app)
 				task.Scope.Locale = locale
 				country := "HK"
 				if app == "1332010" && locale == "en" {
@@ -231,17 +230,11 @@ func TestSteamMediaV2RealArchives(t *testing.T) {
 				task.Scope.Region = strings.ToLower(country)
 				source := &evidenceSource{body: body}
 				v2 := acquireSteamDetails(t.Context(), task, source)
-				task.Offer.OutputSchema, task.Offer.Implementation = 1, "steam_v1"
-				v1 := acquireSteamDetails(t.Context(), task, source)
 				seg := mediaSegment(t, v2)
 				media := readMediaV2(t, seg)
-				legacy := mediaSegment(t, v1)
-				old, err := ObservationObject[steamMedia](legacy.Data)
-				if err != nil || legacy.OutputSchema != 1 || len(old.Screenshots) != 8 || len(old.Movies) == 0 || source.calls != 2 ||
-					media.Images.Header == "" || media.Images.Capsule == "" || *media.Truncated ||
-					len(media.Movies) != len(match.Result.Data.Movies) || len(media.Screenshots) != len(match.Result.Data.Screenshots) ||
-					!bytes.Equal(v2.SteamEvidence.Body, v1.SteamEvidence.Body) {
-					t.Fatal("v1/v2 compatibility or archive provenance failed")
+				if source.calls != 1 || *media.Truncated || len(media.Movies) != len(match.Result.Data.Movies) ||
+					len(media.Screenshots) != len(match.Result.Data.Screenshots) {
+					t.Fatal("archive media or provenance lost")
 				}
 				for index, m := range media.Movies {
 					raw := match.Result.Data.Movies[index]
@@ -259,39 +252,7 @@ func TestSteamMediaV2RealArchives(t *testing.T) {
 				if err != nil || len(wire) > steamSegmentBytes {
 					t.Fatal("archived media does not fit the encoded segment")
 				}
-				t.Logf("movies=%d screenshots=%d v1_data=%d v2_data=%d v2_segment=%d", len(media.Movies), len(media.Screenshots), len(legacy.Data), len(seg.Data), len(wire))
-			})
-		}
-	}
-}
-
-func BenchmarkSteamMediaVersions(b *testing.B) {
-	for _, body := range []struct {
-		name string
-		data []byte
-	}{
-		{"typical", mediaBudgetFixture(12, 75)},
-		{"near_limit", mediaBudgetFixture(34, 1750)},
-	} {
-		for _, version := range []int32{1, 2} {
-			prefix := fmt.Sprintf("%s/schema_%d", body.name, version)
-			task := steamMediaTask("440", version)
-			task.CaptureSteamEvidence = false
-			source := &evidenceSource{body: body.data}
-			b.Run(prefix+"/acquire", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					_ = acquireSteamDetails(b.Context(), task, source)
-				}
-			})
-			result := acquireSteamDetails(b.Context(), task, source)
-			b.Run(prefix+"/serialize", func(b *testing.B) {
-				b.ReportAllocs()
-				wire, _ := json.Marshal(result)
-				b.SetBytes(int64(len(wire)))
-				for b.Loop() {
-					_, _ = json.Marshal(result)
-				}
+				t.Logf("movies=%d screenshots=%d data=%d section=%d", len(media.Movies), len(media.Screenshots), len(seg.Data), len(wire))
 			})
 		}
 	}

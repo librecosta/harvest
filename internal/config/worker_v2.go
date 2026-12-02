@@ -13,13 +13,14 @@ import (
 )
 
 type V2Worker struct {
-	Name            string         `mapstructure:"name"`
-	Center          V2WorkerCenter `mapstructure:"center"`
-	HTTP            HTTP           `mapstructure:"http"`
-	Concurrency     int            `mapstructure:"concurrency"`
-	Egress          egress.Config  `mapstructure:"egress"`
-	SteamCatalogKey string         `mapstructure:"steam_catalog_key"`
-	StateFile       string         `mapstructure:"state_file"`
+	Runtime     *Runtime       `mapstructure:"runtime"`
+	Name        string         `mapstructure:"name"`
+	Center      V2WorkerCenter `mapstructure:"center"`
+	HTTP        HTTP           `mapstructure:"http"`
+	Concurrency int            `mapstructure:"concurrency"`
+	Egress      egress.Config  `mapstructure:"egress"`
+
+	StateFile string `mapstructure:"state_file"`
 }
 
 type V2WorkerCenter struct {
@@ -46,6 +47,9 @@ func LoadV2Worker(path string) (V2Worker, error) {
 }
 
 func (cfg V2Worker) Validate() error {
+	if err := cfg.Runtime.Validate(); err != nil {
+		return err
+	}
 	if !v2Name.MatchString(cfg.Name) || cfg.Concurrency < 1 || cfg.Concurrency > 32 {
 		return errors.New("worker name or concurrency is invalid")
 	}
@@ -63,9 +67,8 @@ func (cfg V2Worker) Validate() error {
 			return errors.New("center.url port must be from 1 to 65535")
 		}
 	}
-	if !workerToken(cfg.Center.Token, 32, 512) ||
-		(cfg.SteamCatalogKey != "" && !workerToken(cfg.SteamCatalogKey, 1, 512)) {
-		return errors.New("worker or Steam Catalog credential is invalid")
+	if !workerToken(cfg.Center.Token, 32, 512) {
+		return errors.New("worker credential is invalid")
 	}
 	if cfg.StateFile != "" && (!strings.EqualFold(filepath.Ext(cfg.StateFile), ".json") ||
 		strings.ContainsRune(cfg.StateFile, 0)) {

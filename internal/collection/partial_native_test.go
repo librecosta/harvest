@@ -10,7 +10,7 @@ import (
 
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 )
 
 var partialNativeConfig = flag.String("v2-config", "", "explicit migrated disposable Harvest V2 Center YAML")
@@ -43,7 +43,7 @@ func TestNativePartialWorkRun(t *testing.T) {
 	defer tx.Rollback(ctx)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO harvest_v2.collection_plans(id, provider, kind, enabled, schedule, scopes, next_slot_at)
-		VALUES ($1, 'web', 'web.assets', false, '{}', '[{}]', clock_timestamp())
+		VALUES ($1, 'web', 'web.http', false, '{}', '[{}]', clock_timestamp())
 		ON CONFLICT (provider, kind) DO NOTHING`, uuid.NewV7())
 	if err != nil {
 		t.Fatal(err)
@@ -52,19 +52,19 @@ func TestNativePartialWorkRun(t *testing.T) {
 	_, err = tx.Exec(ctx, `
 		INSERT INTO harvest_v2.collection_runs(id, plan_id, provider, kind, plan_revision, scopes, window_start, window_end, state, source_count, work_count)
 		SELECT $1, p.id, p.provider, p.kind, p.revision, '[{}]', clock_timestamp(), clock_timestamp() + interval '1 hour', 'running', 2, 2
-		FROM harvest_v2.collection_plans p WHERE p.provider='web' AND p.kind='web.assets'`, run)
+		FROM harvest_v2.collection_plans p WHERE p.provider='web' AND p.kind='web.http'`, run)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO harvest_v2.run_items(id, run_id, canonical_source_key, scope_key, scope, state, finished_at, reason, attempts, lease_generation)
-		VALUES ($1, $3, 'http://partial.example.net', '', '{}', 'partial', clock_timestamp(), 'candidate_unavailable', 1, 1),
+		VALUES ($1, $3, 'http://partial.example.net', '', '{}', 'partial', clock_timestamp(), 'non_html', 1, 1),
 		       ($2, $3, 'http://failed.example.net', '', '{}', 'failed', clock_timestamp(), 'source_missing', 1, 1)`, partial, failed, run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := v2queries.New(tx)
-	receipt, err := q.SaveWorkReceipt(ctx, v2queries.SaveWorkReceiptParams{WorkID: partial, LeaseGeneration: 1,
+	q := queries.New(tx)
+	receipt, err := q.SaveWorkReceipt(ctx, queries.SaveWorkReceiptParams{WorkID: partial, LeaseGeneration: 1,
 		LeaseID: uuid.NewV7(), LeaseOwner: "work-fixture", Digest: make([]byte, 32), WorkState: "partial", ResultState: "partial"})
 	if err != nil || receipt.WorkState != "partial" || receipt.ResultState != "partial" {
 		t.Fatalf("partial receipt was not persisted: %+v (%v)", receipt, err)

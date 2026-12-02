@@ -11,7 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/protocol"
 )
 
@@ -107,13 +107,13 @@ func (a *api) runWork(c fiber.Ctx) error {
 	}{Items: []runWorkDiagnostic{}}
 	ctx := c.Context()
 	err := pgx.BeginTxFunc(ctx, a.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		q := v2queries.New(tx)
+		q := queries.New(tx)
 		if _, err := q.GetCollectionRun(ctx, id); errors.Is(err, pgx.ErrNoRows) {
 			return collection.ErrNotFound
 		} else if err != nil {
 			return err
 		}
-		rows, err := q.ListRunWorkDiagnostics(ctx, v2queries.ListRunWorkDiagnosticsParams{
+		rows, err := q.ListRunWorkDiagnostics(ctx, queries.ListRunWorkDiagnosticsParams{
 			RunID: id, AfterID: after, SourceSearch: search, IssuesOnly: issues, PageLimit: int32(limit + 1),
 		})
 		if err != nil {
@@ -132,7 +132,7 @@ func (a *api) runWork(c fiber.Ctx) error {
 			return err
 		}
 		byWork := make(map[uuid.UUID][]workGrantDiagnostic)
-		last := make(map[uuid.UUID]v2queries.ListRunWorkGrantDiagnosticsRow)
+		last := make(map[uuid.UUID]queries.ListRunWorkGrantDiagnosticsRow)
 		for _, row := range grants {
 			var diag requestDiagnostic
 			if err := json.Unmarshal(row.Diagnostics, &diag); err != nil {

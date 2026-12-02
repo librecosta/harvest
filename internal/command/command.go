@@ -54,6 +54,7 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cfg.Runtime.Apply()
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			if local {
@@ -74,6 +75,7 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cfg.Runtime.Apply()
 			return worker.Run(cmd.Context(), cfg, logger)
 		},
 	}
@@ -102,13 +104,13 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 			if args[0] != "status" && args[0] != "up" {
 				return errors.New("migrate requires status or up")
 			}
-			cfg, err := config.LoadV2Center(path)
+			db, err := config.LoadMigration(path)
 			if err != nil {
 				return err
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 			defer cancel()
-			return database.Migrate(ctx, cfg.Database, args[0], cmd.OutOrStdout())
+			return database.Migrate(ctx, db, args[0], cmd.OutOrStdout())
 		},
 	}
 	stop := &cobra.Command{

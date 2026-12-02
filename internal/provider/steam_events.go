@@ -17,7 +17,6 @@ import (
 
 const (
 	SteamEvents          = "steam.events"
-	SteamEventsKey       = SteamEvents + ":1:1:steam_events_v1"
 	steamEventsPath      = "/events/ajaxgetadjacentpartnerevents"
 	steamEventsDataBytes = 480 << 10
 	steamEventsBodyBytes = 128 << 10
@@ -62,15 +61,15 @@ func steamEventsURI(app string, raw jsontext.Value) string {
 	}).Encode()
 }
 
-func steamEventsCapability(fixture *egress.FixtureNetwork) Capability {
-	return Capability{
-		Offer: Offer{SteamEvents, 1, 1, "steam_events_v1"}, Resource: "app", MinInterval: time.Hour, Timeout: 20 * time.Second,
+func steamEventsOperation() Operation {
+	return Operation{
+		Kind: SteamEvents, Class: SteamStorefront, NormalizeSource: steamApp,
 		NormalizeParams: normalizeSteamEventsParams, Execute: acquireSteamEvents,
 		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
-			FixedPath: steamEventsPath, MaxRequests: 1, MaxBodyBytes: MaxSteamEvidenceBytes,
-			ContentTypes: []string{"application/json", "text/json", "text/javascript"}, FixtureNetwork: fixture},
-		Observation: &ObservationPolicy{Source: "steam", MaxDataBytes: steamEventsDataBytes, MaxSegmentBytes: steamEventsDataBytes + 4096,
-			Scopes:              func(t Task) []SegmentScope { return []SegmentScope{steamScope(t, "events")} },
+			FixedPath: steamEventsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
+			ContentTypes: []string{"application/json", "text/json", "text/javascript"}},
+		Policy: &ResultPolicy{MaxDataBytes: steamEventsDataBytes,
+			Scopes:              func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "events")} },
 			NormalizeScopedData: normalizeSteamEvents, EmptyEvidence: steamEventsEmpty,
 			DiagnosticEvidence: append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect",
 				"steam_unavailable", "upstream_unavailable", "upstream_blocked"),
@@ -175,7 +174,7 @@ type SteamEventRecord struct {
 // article bodies and counters. Requested locale is diagnostic; a fallback
 // response and a direct response for the same language use the same identity.
 func SteamEventRecords(app string, raw jsontext.Value) ([]SteamEventRecord, error) {
-	page, err := ObservationObject[steamEventPage](raw)
+	page, err := ResultObject[steamEventPage](raw)
 	if err != nil || len(raw) > steamEventsDataBytes || strconv.FormatUint(uint64(page.AppID), 10) != app ||
 		len(page.Events) > steamEventsCount+1 {
 		return nil, errors.New("invalid Store Events page")
@@ -340,14 +339,13 @@ func projectSteamEvent(e steamEventWire, appID uint32, locale string) (steamEven
 	}, ""
 }
 
-func acquireSteamEvents(ctx context.Context, t Task, network egress.Client) Result {
+func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Client) Result {
 	options, ok := steamEventsOptions(t.Params)
 	app := steamAppID(t)
 	if !ok || app == 0 {
 		return Result{State: "failed", Code: "invalid_payload"}
 	}
-	var evidence SteamEvidence
-	sdk, err := newSteamClientWithOptions(steamTransport{client: network, maxBytes: MaxSteamEvidenceBytes, evidence: &evidence})
+	sdk, err := newSteamClient(ctx, network, steamStorefrontBodyBytes)
 	if err != nil {
 		return steamFailed(t, "policy_denied", "events")
 	}
@@ -356,7 +354,8 @@ func acquireSteamEvents(ctx context.Context, t Task, network egress.Client) Resu
 	if err != nil {
 		return steamFailed(t, steamError(err), "events")
 	}
-	page, verified, code := readSteamEventPage(raw, app, t.Scope.Locale)
+	observedAt := time.Now().UTC()
+	page, _, code := readSteamEventPage(raw, app, t.Scope.Locale)
 	if code != "" {
 		return steamFailed(t, code, "events")
 	}
@@ -364,18 +363,14 @@ func acquireSteamEvents(ctx context.Context, t Task, network egress.Client) Resu
 	if len(page.Events) == 0 && len(page.Diagnostics) == 0 {
 		state, reason = "confirmed_empty", steamEventsEmpty
 	}
-	seg := observationSegment(steamScope(t, "events"), state, reason, page, steamEventsDataBytes)
-	seg.Source, seg.OutputSchema, seg.ObservedAt = "steam", 1, evidence.ObservedAt
-	result := steamResult("", seg)
-	if t.CaptureSteamEvidence && verified && len(page.Events) > 0 {
-		result.SteamEvidence = &evidence
-	}
-	return result
+	seg := resultSection(steamScope(t, "events"), state, reason, page, steamEventsDataBytes)
+	seg.ObservedAt = observedAt
+	return steamResult("", seg)
 }
 
-func normalizeSteamEvents(t Task, scope SegmentScope, state string, raw jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	page, err := ObservationObject[steamEventPage](raw)
-	if err != nil || len(raw) > steamEventsDataBytes || page.AppID != steamAppID(t) || page.RequestedLocale != scope.Locale ||
+func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	page, err := ResultObject[steamEventPage](raw)
+	if err != nil || len(raw) > steamEventsDataBytes || page.AppID != steamAppID(t) || page.RequestedLocale != t.Scope.Locale ||
 		len(page.Events) > steamEventsCount+1 || len(page.Diagnostics) > steamEventsCount+2 ||
 		(state == "confirmed_empty") != (len(page.Events) == 0 && len(page.Diagnostics) == 0) {
 		return nil, nil, errors.New("invalid Store Events page")

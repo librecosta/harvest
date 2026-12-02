@@ -2,8 +2,6 @@ package egress
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -14,13 +12,16 @@ import (
 const MaxWebRedirects = 3
 
 var (
-	ErrTLSName         = errors.New("tls_name_mismatch")
-	ErrTLSExpired      = errors.New("tls_expired")
-	ErrTLSUntrusted    = errors.New("tls_untrusted")
-	ErrTLSVerify       = errors.New("tls_verification_failed")
-	ErrProxy           = errors.New("proxy_unavailable")
-	ErrResponse        = errors.New("invalid_source_response")
-	ErrUpstreamBlocked = errors.New("upstream_blocked")
+	ErrTLSName              = errors.New("tls_name_mismatch")
+	ErrTLSExpired           = errors.New("tls_expired")
+	ErrTLSUntrusted         = errors.New("tls_untrusted")
+	ErrTLSVerify            = errors.New("tls_verification_failed")
+	ErrProxy                = errors.New("proxy_unavailable")
+	ErrResponse             = errors.New("invalid_source_response")
+	ErrUpstreamUnauthorized = errors.New("upstream_unauthorized")
+	ErrUpstreamForbidden    = errors.New("upstream_forbidden")
+	ErrUpstreamThrottled    = errors.New("upstream_throttled")
+	ErrUpstreamBlocked      = errors.New("upstream_blocked")
 )
 
 // WebTarget permits the canonical Target's standard HTTP(S) endpoint only.
@@ -52,11 +53,6 @@ func WebRequestURI(uri string) bool {
 		!strings.ContainsAny(u.Path, "\\\x00\r\n")
 }
 
-func RedirectDigest(uri string) string {
-	sum := sha256.Sum256([]byte(uri))
-	return hex.EncodeToString(sum[:])
-}
-
 func redirectStatus(code int) bool {
 	switch code {
 	case 301, 302, 303, 307, 308:
@@ -77,7 +73,7 @@ func (s *Session) webDo(r *http.Request) (*http.Response, error) {
 			}
 			return nil, safeError(err)
 		}
-		if hop >= int(s.source.MaxRequests)-1 || !redirectStatus(res.StatusCode) {
+		if hop >= MaxWebRedirects || !redirectStatus(res.StatusCode) {
 			return res, nil
 		}
 		next, err := res.Location()
@@ -112,18 +108,19 @@ func ResponseRedirectError(response *http.Response) error {
 	return err
 }
 
-func (s *Session) firstPath() string {
-	if s.source.Candidate && s.target.Path != "" {
-		return s.target.Path
-	}
-	return s.source.InitialPath()
-}
-
 func (s Source) InitialPath() string {
 	if s.WebPath == "" {
 		return "/"
 	}
 	return s.WebPath
+}
+
+func (s *Session) redirectFrom(previous *http.Response, next *url.URL) bool {
+	if responseRoute(previous).session != s || !redirectStatus(previous.StatusCode) {
+		return false
+	}
+	location, err := previous.Location()
+	return err == nil && location.String() == next.String() && s.webRedirect(previous.Request.URL, next)
 }
 
 func (s *Session) webRedirect(from, u *url.URL) bool {

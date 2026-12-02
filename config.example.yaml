@@ -22,3 +22,8 @@ auth:
   #   - name: "example-product-inventory"
   #     origin: "https://inventory.example.invalid"
   #     token: "REPLACE_WITH_RANDOM_INVENTORY_CREDENTIAL"
+
+# Optional Go process settings. Set a soft memory limit for the deployment.
+# runtime:
+#   gc_percent: 100
+#   memory_limit_mib: 512

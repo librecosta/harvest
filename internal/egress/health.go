@@ -173,9 +173,9 @@ func diagnose(ctx context.Context, check string, endpoint *url.URL) string {
 	if check == "google_doh" {
 		req.Header.Set("Accept", "application/dns-message")
 	}
-	transport := routeTransport(endpoint, false, false, bootstrap, nil)
+	transport := routeTransport(endpoint, false, bootstrap, nil)
 	defer transport.CloseIdleConnections()
-	return diagnosticResult(transport, req, check)
+	return diagnosticResult(transport, req.WithContext(context.WithValue(checkCtx, dialLifetimeKey{}, checkCtx)), check)
 }
 
 func diagnosticResult(transport http.RoundTripper, req *http.Request, check string) string {

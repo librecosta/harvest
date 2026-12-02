@@ -4,8 +4,8 @@ import (
 	"mime"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
-	"uuid"
 
 	"github.com/librecosta/harvest/internal/egress"
 )
@@ -127,10 +127,24 @@ func (l homepageLinks) apply(out *pageFacts, doc *url.URL) {
 
 func feedType(s string) bool { return s == "application/rss+xml" || s == "application/atom+xml" }
 
-type AssetParams struct {
-	Kind          string     `json:"kind"`
-	ObservationID *uuid.UUID `json:"observation_id,omitempty"`
-	Index         int        `json:"index,omitempty"`
+// parseSizes normalizes the bounded icon size hints published in the HTML.
+func parseSizes(value string) []string {
+	var out []string
+	for part := range strings.FieldsSeq(strings.ToLower(value)) {
+		if part == "any" {
+			out = append(out, part)
+		} else if x, y, ok := strings.Cut(part, "x"); ok {
+			width, widthErr := strconv.Atoi(x)
+			height, heightErr := strconv.Atoi(y)
+			if widthErr == nil && heightErr == nil && width > 0 && width <= 4096 && height > 0 && height <= 4096 {
+				out = append(out, strconv.Itoa(width)+"x"+strconv.Itoa(height))
+			}
+		}
+		if len(out) == 8 {
+			break
+		}
+	}
+	return sortedUnique(out)
 }
 
 func approvedAsset(origin string, v assetHint) bool {
@@ -139,4 +153,8 @@ func approvedAsset(origin string, v assetHint) bool {
 	}
 	uri := strings.TrimPrefix(v.URL, origin)
 	return egress.DiscoveryPath(uri) && uri != "/"
+}
+
+func siteURL(raw, origin string) bool {
+	return raw != "" && strings.HasPrefix(raw, origin+"/") && safeWebURL(nil, raw) == raw
 }

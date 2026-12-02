@@ -15,8 +15,8 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/results"
 )
 
@@ -30,19 +30,19 @@ type Receipt struct {
 	AcceptedAt      time.Time `json:"accepted_at"`
 }
 
-func receiptModel(row v2queries.HarvestV2WorkReceipt) Receipt {
+func receiptModel(row queries.HarvestV2WorkReceipt) Receipt {
 	return Receipt{WorkID: row.WorkID, LeaseGeneration: row.LeaseGeneration, WorkState: row.WorkState,
 		ResultState: row.ResultState, AcceptedAt: row.AcceptedAt}
 }
 
 // Submit fences the write and commits validated sections, Work progress and its receipt together.
 // The caller supplies the effective egress region from its authenticated node assignment.
-func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, token LeaseToken, input collectors.Result) (Receipt, error) {
+func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, token LeaseToken, input provider.Result) (Receipt, error) {
 	return s.SubmitReserved(ctx, worker, trustedRegion, "", token, input, nil)
 }
 
 // SubmitReserved settles network accounting inside the work and result commit.
-func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input collectors.Result, settle func(pgx.Tx) error) (Receipt, error) {
+func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input provider.Result, settle func(pgx.Tx) error) (Receipt, error) {
 	return s.submit(ctx, worker, trustedRegion, trustedGroup, token, input, nil, settle)
 }
 
@@ -54,11 +54,11 @@ type RouteFeedback struct {
 	FailureStage                   string
 }
 
-func (s *Service) SubmitRouted(ctx context.Context, worker, region, group string, token LeaseToken, input collectors.Result, feedback RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
+func (s *Service) SubmitRouted(ctx context.Context, worker, region, group string, token LeaseToken, input provider.Result, feedback RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
 	return s.submit(ctx, worker, region, group, token, input, &feedback, settle)
 }
 
-func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input collectors.Result, feedback *RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
+func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input provider.Result, feedback *RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
 	region := strings.ToUpper(trustedRegion)
 	if worker == "" || len(worker) > 128 || !validRegion(region) || !strings.EqualFold(input.EgressRegion, region) ||
 		token.ID == uuid.Nil() || token.LeaseID == uuid.Nil() || token.LeaseGeneration < 1 {
@@ -68,13 +68,6 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 	var receipt Receipt
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		// Catalog commits can enqueue another page. Use the Run-before-Work
-		// lock order shared by claims and maintenance.
-		if len(input.Sections) == 1 && input.Sections[0].Kind == "catalog" {
-			if err := q.LockSteamCatalogRunForWork(ctx, token.ID); err != nil {
-				return err
-			}
-		}
 		row, err := q.LockWorkReceiptFence(ctx, token.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrLeaseConflict
@@ -92,7 +85,7 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 		if scope.EgressRegion != "" && scope.EgressRegion != region {
 			return ErrLeaseConflict
 		}
-		previous, err := q.GetWorkReceipt(ctx, v2queries.GetWorkReceiptParams{WorkID: token.ID, LeaseGeneration: token.LeaseGeneration})
+		previous, err := q.GetWorkReceipt(ctx, queries.GetWorkReceiptParams{WorkID: token.ID, LeaseGeneration: token.LeaseGeneration})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -106,16 +99,8 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 			row.StartedAt == nil || row.LeaseUntil == nil {
 			return ErrLeaseConflict
 		}
-		request := collectors.Request{Provider: row.Provider, Kind: row.Kind, Key: row.CanonicalSourceKey, Scope: collectors.Scope(scope)}
-		var catalogRun uuid.UUID
-		if row.Kind == steamCatalogKind {
-			workInput, err := q.GetSteamCatalogWorkInput(ctx, token.ID)
-			if err != nil {
-				return err
-			}
-			catalogRun, request.Params = workInput.RunID, workInput.Params
-		}
-		validated, err := collectors.Normalize(request, input)
+		request := provider.Request{Provider: row.Provider, Kind: row.Kind, Key: row.CanonicalSourceKey, Scope: provider.Conditions(scope)}
+		validated, err := provider.Normalize(request, input)
 		if err != nil {
 			if replay {
 				return ErrLeaseConflict
@@ -165,21 +150,13 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 				workState = "partial"
 			}
 		}
-		if row.Kind == steamCatalogKind {
-			if workState == "completed" {
-				if err := recordCatalogPage(ctx, q, catalogRun, scope, request.Params, validated.Sections[0]); err != nil {
-					return err
-				}
-			}
-		} else {
-			for i := range effects {
-				effects[i].EgressGroup = trustedGroup
-			}
-			if err := results.Record(ctx, tx, row.Provider, effects); err != nil {
-				return err
-			}
+		for i := range effects {
+			effects[i].EgressGroup = trustedGroup
 		}
-		count, err := q.CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{ID: token.ID, LeaseID: token.LeaseID,
+		if err := results.Record(ctx, tx, row.Provider, effects); err != nil {
+			return err
+		}
+		count, err := q.CompleteCollectionWork(ctx, queries.CompleteCollectionWorkParams{ID: token.ID, LeaseID: token.LeaseID,
 			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, NextState: workState, Reason: reason,
 			Attempts: attempts, RetrySeconds: retrySeconds})
 		if err != nil {
@@ -188,7 +165,7 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 		if count != 1 {
 			return ErrLeaseConflict
 		}
-		created, err := q.SaveWorkReceipt(ctx, v2queries.SaveWorkReceiptParams{WorkID: token.ID, LeaseID: token.LeaseID,
+		created, err := q.SaveWorkReceipt(ctx, queries.SaveWorkReceiptParams{WorkID: token.ID, LeaseID: token.LeaseID,
 			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, Digest: digest[:], WorkState: workState, ResultState: validated.State})
 		if err != nil {
 			return err
@@ -205,18 +182,18 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 	return receipt, nil
 }
 
-func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2queries.LockWorkReceiptFenceRow,
-	scope Scope, group string, result collectors.Result, feedback RouteFeedback) (bool, error) {
+func recordRouteFeedback(ctx context.Context, q *queries.Queries, row queries.LockWorkReceiptFenceRow,
+	scope Scope, group string, result provider.Result, feedback RouteFeedback) (bool, error) {
 	outcome := ""
 	retry := feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded" && transportFailure(result.Code, feedback.FailureStage)
 	if retry && !feedback.RequestWindowClosed && result.Code != "request_window_closed" {
 		outcome = "transport_failure"
 	} else if feedback.Used > 0 && (result.State == "succeeded" || result.Code == "source_missing" ||
-		slices.ContainsFunc(result.Sections, func(section collectors.Section) bool { return section.Kind == "http" && section.State == "present" })) {
+		slices.ContainsFunc(result.Sections, func(section provider.Section) bool { return section.Kind == "http" && section.State == "present" })) {
 		outcome = "reachable"
 	}
 	if outcome != "" {
-		err := q.RecordSourceRoute(ctx, v2queries.RecordSourceRouteParams{
+		err := q.RecordSourceRoute(ctx, queries.RecordSourceRouteParams{
 			Provider: row.Provider, SourceKey: row.CanonicalSourceKey, Kind: row.Kind, Resolver: scope.Resolver,
 			EgressGroup: group, Outcome: outcome, LatencyMillis: feedback.LatencyMillis,
 		})
@@ -227,7 +204,7 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 	// The next claim and grant enforce the original region or egress set.
 	retry = (retry || feedback.RequestWindowClosed && feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded") && row.AttemptLimit != nil
 	if retry {
-		previous, err := q.CountWorkNetworkAttempts(ctx, v2queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
+		previous, err := q.CountWorkNetworkAttempts(ctx, queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
 		if err != nil {
 			return false, err
 		}
@@ -241,7 +218,7 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 	if feedback.RequestWindowClosed && result.State != "succeeded" {
 		code = "request_budget_window_closed"
 	}
-	err := q.RecordNetworkRouteDiagnostic(ctx, v2queries.RecordNetworkRouteDiagnosticParams{
+	err := q.RecordNetworkRouteDiagnostic(ctx, queries.RecordNetworkRouteDiagnosticParams{
 		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: code, Reassigned: retry,
 	})
 	return retry, err
@@ -260,7 +237,7 @@ func transportFailure(code, stage string) bool {
 	}
 }
 
-func terminalOutcome(result collectors.Result) (state string, reason *string) {
+func terminalOutcome(result provider.Result) (state string, reason *string) {
 	switch result.State {
 	case "succeeded":
 		return "completed", nil
@@ -271,7 +248,7 @@ func terminalOutcome(result collectors.Result) (state string, reason *string) {
 	}
 }
 
-func validObservations(row v2queries.LockWorkReceiptFenceRow, result collectors.Result) bool {
+func validObservations(row queries.LockWorkReceiptFenceRow, result provider.Result) bool {
 	start := maxTime(row.WindowStart, *row.StartedAt)
 	end := *row.LeaseUntil
 	if row.Kind == "steam.players" && row.WindowEnd.Before(end) {
@@ -291,7 +268,7 @@ type semanticSection struct {
 	Partial                                bool
 }
 
-func submission(req collectors.Request, result collectors.Result, region string) ([]results.Effect, [32]byte, error) {
+func submission(req provider.Request, result provider.Result, region string) ([]results.Effect, [32]byte, error) {
 	identity := struct {
 		Provider, Kind, Key, State, Code, Region string
 		Sections                                 []semanticSection
@@ -350,7 +327,7 @@ func confirmsFacts(provider, section string) bool {
 	}
 }
 
-func resultCondition(req collectors.Request, section collectors.Section, region string) (string, error) {
+func resultCondition(req provider.Request, section provider.Section, region string) (string, error) {
 	dimensions := make(map[string]string, len(section.Dimensions)+4)
 	maps.Copy(dimensions, section.Dimensions)
 	for key, value := range map[string]string{"language": req.Scope.Language, "market": req.Scope.Market, "resolver": req.Scope.Resolver} {
@@ -367,7 +344,7 @@ func resultCondition(req collectors.Request, section collectors.Section, region 
 	return string(data), err
 }
 
-func partialSection(provider string, section collectors.Section) (bool, error) {
+func partialSection(provider string, section provider.Section) (bool, error) {
 	if provider != "steam" || section.State != "present" {
 		return false, nil
 	}

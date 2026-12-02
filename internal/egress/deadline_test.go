@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"testing"
 	"time"
-	"uuid"
 )
 
 type deadlineTestGate struct {
@@ -20,14 +19,11 @@ type deadlineTestGate struct {
 	usages  chan Usage
 }
 
-func (g *deadlineTestGate) Acquire(ctx context.Context, in Intent) (Grant, error) {
-	grant, err := g.testGate.Acquire(ctx, in)
-	grant.LocalTimeout = g.timeout
-	return grant, err
-}
-
-func (g *deadlineTestGate) Finish(_ context.Context, _ uuid.UUID, usage Usage) {
-	g.usages <- usage
+func (g *deadlineTestGate) admit(ctx context.Context, request Request) (Admission, error) {
+	admission, err := g.testGate.admit(ctx, request)
+	complete := admission.Complete
+	admission.Complete = func(value Usage) { complete(value); g.usages <- value }
+	return admission, err
 }
 
 func TestV2RequestDeadlineIncludesSlowDial(t *testing.T) {
@@ -50,7 +46,7 @@ func TestV2RequestDeadlineIncludesSlowDial(t *testing.T) {
 			gate := &deadlineTestGate{timeout: test.timeout, usages: make(chan Usage, 1)}
 			s := pool.Session(t.Context(), Plan{Profile: "direct", Mode: Direct, Paths: pool.Advertise(1)}, Source{
 				Origins: []string{origin.URL}, AllowDirect: true, MaxRequests: 1, MaxBodyBytes: 32,
-				ContentTypes: []string{"text/plain"}, Fixture: true, ContextTimeout: true,
+				ContentTypes: []string{"text/plain"}, Fixture: true,
 				FixtureNetwork: &FixtureNetwork{
 					Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
 						return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
@@ -66,7 +62,7 @@ func TestV2RequestDeadlineIncludesSlowDial(t *testing.T) {
 						}
 					},
 				},
-			}, "test", "web.http", gate)
+			}, "web.http", test.timeout, gate.admit, WebDestination{})
 			defer s.Close()
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL, nil)
 			if err != nil {
@@ -104,11 +100,11 @@ func TestV2ProxyDenialIsPolicy(t *testing.T) {
 	gate := &deadlineTestGate{timeout: 4 * time.Second, usages: make(chan Usage, 1)}
 	const origin = "http://source.example.org"
 	session := pool.Session(t.Context(), Plan{Profile: profile, Mode: RequireProxy, Paths: pool.Advertise(1)}, Source{
-		WebMethod: http.MethodGet, MaxRequests: 1, MaxBodyBytes: 1024, ContextTimeout: true,
+		WebMethod: http.MethodGet, MaxRequests: 1, MaxBodyBytes: 1024,
 		FixtureNetwork: &FixtureNetwork{Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
 		}},
-	}, "test", "web.http", gate, WebDestination{ID: uuid.NewV7(), Origin: origin})
+	}, "web.http", gate.timeout, gate.admit, WebDestination{Origin: origin})
 	defer session.Close()
 	target, err := url.JoinPath(origin, "/")
 	if err != nil {

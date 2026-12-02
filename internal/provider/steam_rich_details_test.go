@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	json "encoding/json/v2"
 	"fmt"
 	"slices"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestSteamDetailsV3BudgetAndFieldStates(t *testing.T) {
-	v3 := steamMediaTask("440", 3)
+	v3 := steamMediaTask("440")
 	body := func(size int) []byte {
 		return fmt.Appendf(nil, `{"alias":{"success":true,"data":{
 		"steam_appid":440,"name":"Game","is_free":true,"header_image":"https://cdn.steamstatic.com/header.jpg",
@@ -26,12 +25,11 @@ func TestSteamDetailsV3BudgetAndFieldStates(t *testing.T) {
 	for _, size := range []int{64 << 10, 193 << 10} {
 		source := &evidenceSource{body: body(size)}
 		result := acquireSteamDetails(t.Context(), v3, source)
-		if source.calls != 1 || result.SteamEvidence == nil || !bytes.Equal(result.SteamEvidence.Body, source.body) ||
-			len(result.Segments) != 4 || mediaSegment(t, result).OutputSchema != 3 {
-			t.Fatalf("request, evidence or fourth segment missing: %s/%s %d", result.State, result.Code, len(result.Segments))
+		if source.calls != 1 || len(result.Sections) != 4 {
+			t.Fatalf("request count or section coverage changed: %s/%s %d", result.State, result.Code, len(result.Sections))
 		}
-		seg := result.Segments[3]
-		v, err := ObservationObject[steamRichDetails](seg.Data)
+		seg := result.Sections[3]
+		v, err := ResultObject[steamRichDetails](seg.Data)
 		if err != nil || v.AboutTheGame == nil || *v.AboutTheGame != "" || v.Mac == nil || v.Linux != nil ||
 			!slices.Contains(v.Invalid, "linux_requirements") || v.RequiredAge == nil || *v.RequiredAge != 0 {
 			t.Fatalf("field presence unavailable: %v", err)

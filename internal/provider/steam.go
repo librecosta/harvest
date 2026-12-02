@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	steam "github.com/gofurry/steam-go"
 	"golang.org/x/net/html"
@@ -18,26 +16,18 @@ import (
 )
 
 const (
-	SteamMediaV2Key   = "steam.details:1:2:steam_v2"
-	SteamDetailsV3Key = "steam.details:1:3:steam_v3"
-	steamSegmentBytes = 32 << 10
-	steamStore        = "https://store.steampowered.com"
-	steamAPI          = "https://api.steampowered.com"
-	steamDetailsPath  = "/api/appdetails"
-	steamNewsPath     = "/ISteamNews/GetNewsForApp/v2/"
-	steamPlayersPath  = "/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
-	steamNewsLimit    = 128 << 10
-	steamPlayersLimit = 4 << 10
-	steamNewsExcerpt  = 512
+	steamStorefrontBodyBytes = 512 << 10
+	steamSegmentBytes        = 32 << 10
+	steamStore               = "https://store.steampowered.com"
+	steamAPI                 = "https://api.steampowered.com"
+	steamDetailsPath         = "/api/appdetails"
+	steamPlayersPath         = "/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
+	steamPlayersLimit        = 4 << 10
 )
 
 type steamDetailsParams struct {
 	Language string `json:"language"`
 	Country  string `json:"store_country"`
-}
-
-type steamNewsParams struct {
-	Count uint32 `json:"count"`
 }
 
 type steamSource struct {
@@ -46,67 +36,40 @@ type steamSource struct {
 	URL   string `json:"source_url"`
 }
 
-func SteamManifest(fixture *egress.FixtureNetwork) Manifest {
-	specs := []struct {
-		name, origin, path string
-		sections           []string
-		budget             int64
-		minInterval        time.Duration
-		params             func(jsontext.Value) (jsontext.Value, error)
-		run                func(context.Context, Task, egress.Client) Result
-		normalize          func(Task, SegmentScope, string, jsontext.Value) (jsontext.Value, jsontext.Value, error)
-	}{
-		{"steam.details", steamStore, steamDetailsPath, []string{"details", "price", "media"}, MaxSteamEvidenceBytes, time.Hour, normalizeSteamDetailsParams, acquireSteamDetails, normalizeSteamDetails},
-		{"steam.news", steamAPI, steamNewsPath, []string{"news"}, steamNewsLimit, time.Hour, normalizeSteamNewsParams, acquireSteamNews, normalizeSteamNews},
-		{"steam.players", steamAPI, steamPlayersPath, []string{"players"}, steamPlayersLimit, 30 * time.Minute, Normalize[struct{}], acquireSteamPlayers, normalizeSteamPlayers},
-	}
-	m := Manifest{Name: "steam", Resources: []Resource{{"app", steamApp}, {"catalog", catalogKey}}, Capabilities: []Capability{catalogCapability(fixture), steamAssetsCapability(fixture), steamEventsCapability(fixture)}}
-	for _, spec := range specs {
-		obs := &ObservationPolicy{
-			Scopes: func(t Task) []SegmentScope {
-				sections := spec.sections
-				if t.Offer.Key() == SteamDetailsV3Key {
-					sections = append(slices.Clone(sections), "rich_details")
-				}
-				out := make([]SegmentScope, 0, len(sections))
-				for _, section := range sections {
-					out = append(out, steamScope(t, section))
-				}
-				return out
+func steamOperations() []Operation {
+	diagnostics := append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect",
+		"upstream_unavailable", "upstream_blocked", "steam_unavailable", "price_unavailable", "price_unreleased", "media_unavailable")
+	return []Operation{
+		{
+			Kind: "steam.details", Class: SteamStorefront, NormalizeSource: steamApp,
+			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamDetails,
+			Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
+				FixedPath: steamDetailsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
+				ContentTypes: []string{"application/json", "text/json", "text/javascript"}},
+			Policy: &ResultPolicy{
+				Scopes: func(t SourceRequest) []SectionScope {
+					return []SectionScope{steamScope(t, "details"), steamScope(t, "price"), steamScope(t, "media"), steamScope(t, "rich_details")}
+				},
+				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, DiagnosticEvidence: diagnostics,
+				ScopeBudget: func(s SectionScope) int {
+					if s.Kind == "rich_details" {
+						return steamRichDataBytes
+					}
+					return steamSegmentBytes
+				},
 			},
-			Source: "steam", MaxDataBytes: steamSegmentBytes, Sample: spec.name == "steam.players",
-			NormalizeScopedData: spec.normalize,
-			DiagnosticEvidence: append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect", "upstream_unavailable",
-				"upstream_blocked", "steam_unavailable", "price_unavailable", "price_unreleased", "media_unavailable"),
-		}
-		if spec.name == "steam.news" {
-			obs.EmptyEvidence = "empty_page"
-		}
-		capability := Capability{
-			Offer: Offer{spec.name, 1, 1, "steam_v1"}, Resource: "app", MinInterval: spec.minInterval, Timeout: 20 * time.Second,
-			Partial: spec.name == "steam.details", PointInTimeOnly: spec.name == "steam.players", NormalizeParams: spec.params, Execute: spec.run, Observation: obs,
-			Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{spec.origin},
-				FixedPath: spec.path, MaxRequests: 1, MaxBodyBytes: spec.budget, ContentTypes: []string{"application/json", "text/json", "text/javascript"}, FixtureNetwork: fixture},
-		}
-		m.Capabilities = append(m.Capabilities, capability)
-		if spec.name == "steam.details" {
-			mediaPolicy := *obs
-			mediaPolicy.MaxSegmentBytes = steamSegmentBytes
-			capability.Observation = &mediaPolicy
-			capability.OutputSchema, capability.Implementation = 2, "steam_v2"
-			m.Capabilities = append(m.Capabilities, capability)
-			richPolicy := mediaPolicy
-			richPolicy.ScopeBudget = func(s SegmentScope) (int, int) {
-				if s.Dimensions["section"] == "rich_details" {
-					return steamRichDataBytes, steamRichSegmentBytes
-				}
-				return mediaPolicy.MaxDataBytes, mediaPolicy.MaxSegmentBytes
-			}
-			capability.OutputSchema, capability.Implementation, capability.Observation = 3, "steam_v3", &richPolicy
-			m.Capabilities = append(m.Capabilities, capability)
-		}
+		},
+		{
+			Kind: "steam.players", Class: SteamWebAPI, NormalizeSource: steamApp,
+			NormalizeParams: NormalizeObject[struct{}], Execute: acquireSteamPlayers,
+			Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamAPI},
+				FixedPath: steamPlayersPath, MaxRequests: 1, MaxBodyBytes: steamPlayersLimit,
+				ContentTypes: []string{"application/json", "text/json", "text/javascript"}},
+			Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "players")} },
+				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamPlayers, DiagnosticEvidence: diagnostics},
+		},
+		steamAssetsOperation(), steamEventsOperation(),
 	}
-	return m
 }
 
 func steamLanguage(s string) string {
@@ -126,20 +89,6 @@ func normalizeSteamDetailsParams(data jsontext.Value) (jsontext.Value, error) {
 		return nil, errors.New("unsupported Steam language or store country")
 	}
 	return json.Marshal(v)
-}
-
-func normalizeSteamNewsParams(data jsontext.Value) (jsontext.Value, error) {
-	v, err := Object[struct {
-		Count *uint32 `json:"count"`
-	}](data)
-	if err != nil || v.Count != nil && (*v.Count < 1 || *v.Count > 10) {
-		return nil, errors.New("invalid Steam news count")
-	}
-	count := uint32(10)
-	if v.Count != nil {
-		count = *v.Count
-	}
-	return json.Marshal(steamNewsParams{count})
 }
 
 func NormalizeSteamScope(capability string, data jsontext.Value, scope Scope) (Scope, error) {
@@ -170,12 +119,8 @@ func NormalizeSteamScope(capability string, data jsontext.Value, scope Scope) (S
 	return scope, nil
 }
 
-// SteamRequestURI attests the SDK's compiled request shape without carrying
-// an arbitrary URL or credentials in a Permit. Both ends derive it from the Job.
+// SteamRequestURI ties transport to the SDK operation for this source.
 func SteamRequestURI(capability, app string, params jsontext.Value) string {
-	if capability == SteamCatalog {
-		return catalogURI(app, params)
-	}
 	if normalized, err := steamApp(app); err != nil || normalized != app {
 		return ""
 	}
@@ -192,41 +137,31 @@ func SteamRequestURI(capability, app string, params jsontext.Value) string {
 		}
 		query = url.Values{"appids": {app}, "cc": {p.Country}, "l": {p.Language}}
 		return steamDetailsPath + "?" + query.Encode()
-	case "steam.news":
-		p, err := Object[steamNewsParams](params)
-		if err != nil || p.Count < 1 || p.Count > 10 {
-			return ""
-		}
-		query.Set("count", strconv.FormatUint(uint64(p.Count), 10))
-		query.Set("maxlength", strconv.Itoa(steamNewsExcerpt))
-		return steamNewsPath + "?" + query.Encode()
 	case "steam.players":
 		return steamPlayersPath + "?" + query.Encode()
 	}
 	return ""
 }
 
-func steamAppID(t Task) uint32 {
+func steamAppID(t SourceRequest) uint32 {
 	id, _ := strconv.ParseUint(t.ExternalKey, 10, 32)
 	return uint32(id)
 }
 
-func steamProvenance(t Task) steamSource {
-	switch t.Offer.Capability {
+func steamProvenance(t SourceRequest) steamSource {
+	switch t.Kind {
 	case "steam.details":
 		return steamSource{steamAppID(t), "observed_storefront", steamStore + steamDetailsPath}
-	case "steam.news":
-		return steamSource{steamAppID(t), "official_api", steamAPI + steamNewsPath}
 	default:
 		return steamSource{steamAppID(t), "official_api", steamAPI + steamPlayersPath}
 	}
 }
 
-func steamScope(t Task, section string) SegmentScope {
-	return SegmentScope{Namespace: t.Namespace, Scope: t.Scope, Dimensions: map[string]string{"section": section}}
+func steamScope(t SourceRequest, section string) SectionScope {
+	return SectionScope{Kind: section}
 }
 
-func steamSegment(t Task, section, code string, data any) Segment {
+func steamSegment(t SourceRequest, section, code string, data any) Section {
 	state, evidence := "present", ""
 	if data == nil {
 		state, evidence = "unavailable", code
@@ -237,27 +172,22 @@ func steamSegment(t Task, section, code string, data any) Segment {
 		state, evidence = "confirmed_empty", code
 	}
 	limit := steamSegmentBytes
-	if t.Offer.OutputSchema == 3 && section == "rich_details" {
+	if section == "rich_details" {
 		limit = steamRichDataBytes
 	}
-	s := observationSegment(steamScope(t, section), state, evidence, data, limit)
-	s.Source = "steam"
-	if t.Offer.OutputSchema != 0 {
-		s.OutputSchema = t.Offer.OutputSchema
-	}
-	return s
+	return resultSection(steamScope(t, section), state, evidence, data, limit)
 }
 
-func steamResult(code string, segments ...Segment) Result {
-	scopes := make([]SegmentScope, len(segments))
+func steamResult(code string, segments ...Section) Result {
+	scopes := make([]SectionScope, len(segments))
 	for i := range segments {
-		scopes[i] = segments[i].Scope
+		scopes[i] = SectionScope{Kind: segments[i].Kind, Dimensions: segments[i].Dimensions}
 	}
 	return webResult(scopes, code, segments...)
 }
 
-func steamFailed(t Task, code string, sections ...string) Result {
-	segments := make([]Segment, 0, len(sections))
+func steamFailed(t SourceRequest, code string, sections ...string) Result {
+	segments := make([]Section, 0, len(sections))
 	for _, section := range sections {
 		segments = append(segments, steamSegment(t, section, code, nil))
 	}

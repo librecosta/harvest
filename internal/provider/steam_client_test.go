@@ -33,7 +33,7 @@ func (p *steamProbe) Do(req *http.Request) (*http.Response, error) {
 
 func TestSteamSDKInjectedClient(t *testing.T) {
 	probe := &steamProbe{t: t}
-	first, err := newSteamClient(probe, 4096, nil)
+	first, err := newSteamClient(t.Context(), probe, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestSteamSDKInjectedClient(t *testing.T) {
 	if probe.closed {
 		t.Fatal("SDK closed the borrowed transport")
 	}
-	second, err := newSteamClient(probe, 4096, nil)
+	second, err := newSteamClient(t.Context(), probe, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}

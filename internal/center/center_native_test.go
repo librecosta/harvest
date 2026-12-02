@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
+	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/registry"
 	"github.com/librecosta/harvest/internal/results"
 )
@@ -334,8 +334,8 @@ func TestNativeV2Center(t *testing.T) {
 		t.Fatalf("claim Players: %+v, %v", work, err)
 	}
 	item := work[0]
-	collected, err := collectors.Collect(ctx, collectors.Request{
-		Provider: item.Provider, Kind: item.Kind, Key: item.CanonicalSourceKey, Scope: collectors.Scope(item.Scope),
+	collected, err := provider.Collect(ctx, provider.Request{
+		Provider: item.Provider, Kind: item.Kind, Key: item.CanonicalSourceKey, Scope: provider.Conditions(item.Scope),
 	}, playersFixture{})
 	if err != nil {
 		t.Fatal(err)

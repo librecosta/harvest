@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 type usageTotals struct {
@@ -46,7 +46,7 @@ func (u *usageTotals) countIfAvailable(limit int) bool {
 	return true
 }
 
-func (u *usageTotals) complete(policy protocol.Policy, usage collectors.Usage) {
+func (u *usageTotals) complete(policy protocol.Policy, usage provider.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.latency += usage.Latency
@@ -57,7 +57,7 @@ func (u *usageTotals) complete(policy protocol.Policy, usage collectors.Usage) {
 	u.cooldown = max(u.cooldown, usageCooldown(policy, usage))
 }
 
-func (u *usageTotals) submission(a protocol.Assignment, result collectors.Result) protocol.Submission {
+func (u *usageTotals) submission(a protocol.Assignment, result provider.Result) protocol.Submission {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	retry := int(u.cooldown / time.Second)
@@ -70,7 +70,7 @@ func (u *usageTotals) submission(a protocol.Assignment, result collectors.Result
 	if u.requests > 0 {
 		latency = min((u.latency / time.Duration(u.requests)).Milliseconds(), int64(a.Policy.TimeoutSeconds)*1000)
 	} else if deferred {
-		result = collectors.Result{}
+		result = provider.Result{}
 	}
 	return protocol.Submission{Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID,
 		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, FailureStage: u.failureStage, Deferred: deferred,
@@ -83,7 +83,7 @@ func (u *usageTotals) markWindowClosed() {
 	u.windowClosed = true
 }
 
-func (u *usageTotals) markExecutionDeadline(result *collectors.Result) {
+func (u *usageTotals) markExecutionDeadline(result *provider.Result) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.requests == 0 {
@@ -95,7 +95,7 @@ func (u *usageTotals) markExecutionDeadline(result *collectors.Result) {
 	}
 }
 
-func (r *runtime) collect(ctx context.Context, req collectors.Request, a protocol.Assignment) (protocol.Submission, bool) {
+func (r *runtime) collect(ctx context.Context, req provider.Request, a protocol.Assignment) (protocol.Submission, bool) {
 	want := a.Network.Paths[0]
 	sample := r.pool.Advertise(int32(r.cfg.Concurrency))
 	p := slices.IndexFunc(sample, func(path egress.Advertisement) bool {
@@ -104,15 +104,15 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 	})
 	usage := &usageTotals{}
 	if p < 0 || !r.ready() {
-		return usage.submission(a, collectors.Result{}), ctx.Err() == nil
+		return usage.submission(a, provider.Result{}), ctx.Err() == nil
 	}
 	resource := rateKey{a.Group, a.Class}
 	startUntil := a.RequestUntil.Add(-authorizationMargin)
 	// Send the actual local path's diagnostic metadata and canonical region to the transport.
 	a.Network.Paths = []egress.Advertisement{sample[p]}
-	options := collectors.NetworkOptions{
-		Plan: a.Network, RequestTimeout: time.Duration(a.Policy.TimeoutSeconds) * time.Second, CatalogKey: r.cfg.SteamCatalogKey,
-		Admit: func(ctx context.Context, trip collectors.RoundTrip) (func(collectors.Usage), error) {
+	options := provider.NetworkOptions{
+		Plan: a.Network, RequestTimeout: time.Duration(a.Policy.TimeoutSeconds) * time.Second,
+		Admit: func(ctx context.Context, trip provider.RoundTrip) (func(provider.Usage), error) {
 			if ctx.Err() != nil || !r.ready() || !usage.available(a.Requests) ||
 				trip.PathID != want.ID || trip.Class != a.Class {
 				return nil, egress.ErrDeferred
@@ -139,13 +139,13 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 				return nil, err
 			}
 			if admit.Err() != nil || !r.ready() || !usage.countIfAvailable(a.Requests) {
-				release(collectors.Usage{})
+				release(provider.Usage{})
 				if quotaDeadline && ctx.Err() == nil && admit.Err() != nil {
 					usage.markWindowClosed()
 				}
 				return nil, egress.ErrDeferred
 			}
-			return func(used collectors.Usage) {
+			return func(used provider.Usage) {
 				release(used)
 				usage.complete(a.Policy, used)
 				if used.Outcome == "transport" && used.FailureStage != "" {
@@ -156,11 +156,11 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 		},
 	}
 	if ctx.Err() != nil || !r.ready() {
-		return usage.submission(a, collectors.Result{}), ctx.Err() == nil
+		return usage.submission(a, provider.Result{}), ctx.Err() == nil
 	}
 	result, err := r.execute(ctx, req, options)
 	if err != nil {
-		result = collectors.Result{State: "failed", Code: "collector_invalid_result", EgressRegion: sample[p].Region}
+		result = provider.Result{State: "failed", Code: "collector_invalid_result", EgressRegion: sample[p].Region}
 	}
 	result = closeGrantResult(a.ValidUntil, req, result)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -173,24 +173,24 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 	return submitted, validCompletion
 }
 
-func closeGrantResult(cutoff time.Time, request collectors.Request, result collectors.Result) collectors.Result {
-	if !slices.ContainsFunc(result.Sections, func(section collectors.Section) bool { return !section.ObservedAt.Before(cutoff) }) {
+func closeGrantResult(cutoff time.Time, request provider.Request, result provider.Result) provider.Result {
+	if !slices.ContainsFunc(result.Sections, func(section provider.Section) bool { return !section.ObservedAt.Before(cutoff) }) {
 		return result
 	}
 
 	// Keep evidence collected inside the grant even when a later section
 	// missed its deadline. The receiving Center validates the same fields.
-	result.Sections = slices.DeleteFunc(slices.Clone(result.Sections), func(section collectors.Section) bool {
+	result.Sections = slices.DeleteFunc(slices.Clone(result.Sections), func(section provider.Section) bool {
 		return !section.ObservedAt.Before(cutoff)
 	})
-	if kept, err := collectors.Normalize(request, result); err == nil {
+	if kept, err := provider.Normalize(request, result); err == nil {
 		return kept
 	}
 	result.State, result.Code = "partial", "request_window_closed"
-	if kept, err := collectors.Normalize(request, result); err == nil {
+	if kept, err := provider.Normalize(request, result); err == nil {
 		return kept
 	}
-	return collectors.Result{State: "failed", Code: "request_window_closed", EgressRegion: result.EgressRegion}
+	return provider.Result{State: "failed", Code: "request_window_closed", EgressRegion: result.EgressRegion}
 }
 
 func (r *runtime) submit(ctx context.Context, a protocol.Assignment, submission protocol.Submission) {

@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/network"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 func TestObservationsMustComeFromAuthorizedGrantWindow(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	grant := network.Grant{ReservedAt: start, ExpiresAt: start.Add(time.Minute)}
-	result := collectors.Result{Sections: []collectors.Section{{ObservedAt: start}, {ObservedAt: start.Add(30 * time.Second)}}}
+	result := provider.Result{Sections: []provider.Section{{ObservedAt: start}, {ObservedAt: start.Add(30 * time.Second)}}}
 	if !observedWithinGrant(result, grant) {
 		t.Fatal("observations in the authorized window rejected")
 	}

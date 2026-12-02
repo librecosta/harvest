@@ -1,7 +1,6 @@
 package collection
 
 import (
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
@@ -101,8 +100,8 @@ type PlanSpec struct {
 
 func (p PlanSpec) validate() (PlanSpec, schedule, error) {
 	switch p.Kind {
-	case "steam.details", "steam.assets", "steam.events", "steam.players", "steam.news", steamCatalogKind,
-		"web.http", "web.dns", "web.tls", "web.robots", "web.sitemap", "web.rdap", "web.assets":
+	case "steam.details", "steam.assets", "steam.events", "steam.players",
+		"web.http", "web.dns", "web.tls", "web.rdap":
 		if !strings.HasPrefix(p.Kind, p.Provider+".") {
 			return PlanSpec{}, schedule{}, ErrInvalid
 		}
@@ -113,7 +112,7 @@ func (p PlanSpec) validate() (PlanSpec, schedule, error) {
 	if err != nil {
 		return PlanSpec{}, schedule{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	if len(p.Scopes) == 0 || len(p.Scopes) > 16 || (p.Kind == "steam.players" || p.Kind == steamCatalogKind) && len(p.Scopes) != 1 {
+	if len(p.Scopes) == 0 || len(p.Scopes) > 16 || p.Kind == "steam.players" && len(p.Scopes) != 1 {
 		return PlanSpec{}, schedule{}, fmt.Errorf("%w: unsupported scope count", ErrInvalid)
 	}
 	seen := make(map[string]struct{}, len(p.Scopes))
@@ -175,14 +174,13 @@ type LeaseToken struct {
 
 type Work struct {
 	LeaseToken
-	RunID              uuid.UUID      `json:"run_id"`
-	Provider           string         `json:"provider"`
-	Kind               string         `json:"kind"`
-	CanonicalSourceKey string         `json:"canonical_source_key"`
-	Scope              Scope          `json:"scope"`
-	Params             jsontext.Value `json:"params,omitzero"`
-	AssetPage          jsontext.Value `json:"asset_page,omitzero"`
-	WindowStart        time.Time      `json:"window_start"`
-	WindowEnd          time.Time      `json:"window_end"`
-	LeaseUntil         time.Time      `json:"lease_until"`
+	RunID              uuid.UUID `json:"run_id"`
+	Provider           string    `json:"provider"`
+	Kind               string    `json:"kind"`
+	CanonicalSourceKey string    `json:"canonical_source_key"`
+	Scope              Scope     `json:"scope"`
+
+	WindowStart time.Time `json:"window_start"`
+	WindowEnd   time.Time `json:"window_end"`
+	LeaseUntil  time.Time `json:"lease_until"`
 }

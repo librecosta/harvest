@@ -1,0 +1,9 @@
+# Use an ignored private copy and the database migration role.
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: "harvest_dev"
+  user: "harvest_dev"
+  password: "REPLACE_WITH_DATABASE_PASSWORD"
+  tls_mode: "verify-full"
+  max_connections: 8

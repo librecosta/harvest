@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/provider"
 )
 
@@ -63,7 +63,7 @@ func Record(ctx context.Context, tx pgx.Tx, provider string, effects []Effect) e
 	if len(effects) == 0 {
 		return nil
 	}
-	q := v2queries.New(tx)
+	q := queries.New(tx)
 	if _, err := q.LockResultHead(ctx, provider); err != nil {
 		return err
 	}
@@ -88,11 +88,11 @@ func Record(ctx context.Context, tx pgx.Tx, provider string, effects []Effect) e
 	return nil
 }
 
-func mergeHTMLEvidence(ctx context.Context, q *v2queries.Queries, effect Effect) (Effect, error) {
+func mergeHTMLEvidence(ctx context.Context, q *queries.Queries, effect Effect) (Effect, error) {
 	if !provider.WebHTMLBounded(effect.Data) {
 		return effect, nil
 	}
-	previous, err := q.GetCurrentResultData(ctx, v2queries.GetCurrentResultDataParams{
+	previous, err := q.GetCurrentResultData(ctx, queries.GetCurrentResultDataParams{
 		Provider: "web", SourceKey: effect.SourceKey, Section: effect.Section, ConditionKey: effect.ConditionKey,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -108,7 +108,7 @@ func mergeHTMLEvidence(ctx context.Context, q *v2queries.Queries, effect Effect)
 	return effect, err
 }
 
-func record(ctx context.Context, q *v2queries.Queries, provider string, effect Effect) error {
+func record(ctx context.Context, q *queries.Queries, provider string, effect Effect) error {
 	if effect.SourceKey == "" || effect.Section == "" || effect.ObservedAt.IsZero() ||
 		(effect.Data.Kind() != '{' && effect.Data.Kind() != '[') {
 		return ErrInvalid
@@ -127,7 +127,7 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 	// are insufficient to share the retained wire representation.
 	sum := sha256.Sum256([]byte(effect.SourceKey + "\x00" + effect.Section + "\x00" + effect.ConditionKey + "\x00" + dataIdentity))
 	hash := hex.EncodeToString(sum[:])
-	current, err := q.GetCurrentResultIdentity(ctx, v2queries.GetCurrentResultIdentityParams{
+	current, err := q.GetCurrentResultIdentity(ctx, queries.GetCurrentResultIdentityParams{
 		Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section, ConditionKey: effect.ConditionKey,
 	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -140,14 +140,14 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 		return nil
 	}
 	if sameContent && canUpdate && !effect.Confirm && !effect.Sample {
-		return q.SaveCurrentResult(ctx, v2queries.SaveCurrentResultParams{
+		return q.SaveCurrentResult(ctx, queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
 			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: current.Position,
 		})
 	}
 	if !sameContent {
-		if err := q.SaveResultContent(ctx, v2queries.SaveResultContentParams{
+		if err := q.SaveResultContent(ctx, queries.SaveResultContentParams{
 			Provider: provider, ContentHash: hash, Data: effect.Data,
 		}); err != nil {
 			return err
@@ -167,7 +167,7 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 		operation = "confirmed"
 	}
 	if canUpdate {
-		if err := q.SaveCurrentResult(ctx, v2queries.SaveCurrentResultParams{
+		if err := q.SaveCurrentResult(ctx, queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
 			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: position,
@@ -175,7 +175,7 @@ func record(ctx context.Context, q *v2queries.Queries, provider string, effect E
 			return err
 		}
 	}
-	return q.AppendResult(ctx, v2queries.AppendResultParams{
+	return q.AppendResult(ctx, queries.AppendResultParams{
 		Provider: provider, Position: position, SourceKey: effect.SourceKey, Section: effect.Section,
 		ConditionKey: effect.ConditionKey, Operation: operation, ContentHash: hash,
 		ObservedAt: effect.ObservedAt, EgressRegion: effect.EgressRegion,
@@ -191,11 +191,11 @@ func (s *Service) Prune(ctx context.Context, provider string, cutoff time.Time) 
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	q := v2queries.New(tx)
+	q := queries.New(tx)
 	if _, err := q.LockResultHead(ctx, provider); err != nil {
 		return 0, err
 	}
-	rows, err := q.PruneResultPrefix(ctx, v2queries.PruneResultPrefixParams{Provider: provider, Cutoff: cutoff})
+	rows, err := q.PruneResultPrefix(ctx, queries.PruneResultPrefixParams{Provider: provider, Cutoff: cutoff})
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
@@ -205,12 +205,12 @@ func (s *Service) Prune(ctx context.Context, provider string, cutoff time.Time) 
 		end = max(end, row.Position)
 		hashes = append(hashes, row.ContentHash)
 	}
-	if err := q.SaveResultRetentionFloor(ctx, v2queries.SaveResultRetentionFloorParams{
+	if err := q.SaveResultRetentionFloor(ctx, queries.SaveResultRetentionFloorParams{
 		Provider: provider, ThroughPosition: end,
 	}); err != nil {
 		return 0, err
 	}
-	if err := q.DeleteUnreferencedResultContent(ctx, v2queries.DeleteUnreferencedResultContentParams{
+	if err := q.DeleteUnreferencedResultContent(ctx, queries.DeleteUnreferencedResultContentParams{
 		Provider: provider, Hashes: hashes,
 	}); err != nil {
 		return 0, err

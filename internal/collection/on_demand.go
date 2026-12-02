@@ -13,8 +13,8 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/registry"
 )
 
@@ -79,16 +79,7 @@ func requestSource(provider, raw string) (string, error) {
 	return key, nil
 }
 
-func businessKinds(provider string) []string {
-	switch provider {
-	case "steam":
-		return []string{"steam.details", "steam.assets", "steam.events", "steam.players", "steam.news"}
-	case "web":
-		return []string{"web.http", "web.dns", "web.tls", "web.robots", "web.sitemap", "web.rdap", "web.assets"}
-	default:
-		return nil
-	}
-}
+func businessKinds(name string) []string { return provider.KindsForProvider(name) }
 
 func kindSources(kind string, keys []string) []string {
 	set := make(map[string]bool)
@@ -167,11 +158,11 @@ func defaultScopes(kind string) []Scope {
 	}
 }
 
-func requestScopes(ctx context.Context, q *v2queries.Queries, provider, kind string, input RequestSpec) ([]Scope, error) {
+func requestScopes(ctx context.Context, q *queries.Queries, provider, kind string, input RequestSpec) ([]Scope, error) {
 	if provider == "web" && kind == "web.http" && (input.Execution == "prefill" || input.WebContent) {
 		return []Scope{{}}, nil
 	}
-	data, err := q.CollectionPlanScopes(ctx, v2queries.CollectionPlanScopesParams{Provider: provider, Kind: kind})
+	data, err := q.CollectionPlanScopes(ctx, queries.CollectionPlanScopesParams{Provider: provider, Kind: kind})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return normalizedRequestScopes(kind, defaultScopes(kind))
 	}
@@ -219,7 +210,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		return CollectionRequest{}, err
 	}
 	id := uuid.NewV7()
-	err = s.transaction(ctx, func(q *v2queries.Queries) error {
+	err = s.transaction(ctx, func(q *queries.Queries) error {
 		if _, err := q.LockCollectionRequestOwner(ctx, owner); err != nil {
 			return classify(err)
 		}
@@ -232,7 +223,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		}
 		if input.Execution == "manual" {
 			for _, key := range keys {
-				member, err := q.CollectionRequestMember(ctx, v2queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
+				member, err := q.CollectionRequestMember(ctx, queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
 				if err != nil {
 					return err
 				}
@@ -245,7 +236,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		if err != nil {
 			return err
 		}
-		if err := q.NewCollectionRequest(ctx, v2queries.NewCollectionRequestParams{
+		if err := q.NewCollectionRequest(ctx, queries.NewCollectionRequestParams{
 			ID: id, ProductSourceID: owner, Execution: input.Execution, ExpiresAt: now.Add(24 * time.Hour),
 		}); err != nil {
 			return err
@@ -272,7 +263,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 	return s.GetCollectionRequest(ctx, owner, provider, id)
 }
 
-func createRequestRun(ctx context.Context, q *v2queries.Queries, owner uuid.UUID, provider string, requestID uuid.UUID, input RequestSpec, kind string, keys []string, now time.Time) error {
+func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, provider string, requestID uuid.UUID, input RequestSpec, kind string, keys []string, now time.Time) error {
 	if err := q.LockCollectionWorkIdentity(ctx, kind); err != nil {
 		return err
 	}
@@ -291,18 +282,18 @@ func createRequestRun(ctx context.Context, q *v2queries.Queries, owner uuid.UUID
 		end = start.Add(time.Hour)
 		slot = &start
 	}
-	run, err := q.CreateCollectionRun(ctx, v2queries.CreateCollectionRunParams{
+	run, err := q.CreateCollectionRun(ctx, queries.CreateCollectionRunParams{
 		ID: uuid.NewV7(), Provider: provider, Kind: kind, Execution: input.Execution, Scopes: encoded,
 		WindowStart: start, WindowEnd: end, SlotAt: slot,
 	})
 	if err != nil {
 		return err
 	}
-	if err := q.AddCollectionRequestRun(ctx, v2queries.AddCollectionRequestRunParams{RequestID: requestID, RunID: run.ID}); err != nil {
+	if err := q.AddCollectionRequestRun(ctx, queries.AddCollectionRequestRunParams{RequestID: requestID, RunID: run.ID}); err != nil {
 		return err
 	}
 	for _, key := range keys {
-		if err := q.AddCollectionRequestSource(ctx, v2queries.AddCollectionRequestSourceParams{
+		if err := q.AddCollectionRequestSource(ctx, queries.AddCollectionRequestSourceParams{
 			RunID: run.ID, CanonicalSourceKey: key, ProductSourceID: owner,
 		}); err != nil {
 			return err
@@ -311,15 +302,10 @@ func createRequestRun(ctx context.Context, q *v2queries.Queries, owner uuid.UUID
 	if err := insertWork(ctx, q, run, keys, scopes); err != nil {
 		return err
 	}
-	if kind == "web.assets" && !input.Refresh {
-		if err := q.AllowCollectionAssetPageReuse(ctx, run.ID); err != nil {
-			return err
-		}
-	}
 	if err := shareWork(ctx, q, run.ID, input.Refresh, true); err != nil {
 		return err
 	}
-	if err := q.StartCollectionRun(ctx, v2queries.StartCollectionRunParams{
+	if err := q.StartCollectionRun(ctx, queries.StartCollectionRunParams{
 		ID: run.ID, SourceCount: int64(len(keys)), WorkCount: int64(len(keys) * len(scopes)),
 	}); err != nil {
 		return err
@@ -327,8 +313,8 @@ func createRequestRun(ctx context.Context, q *v2queries.Queries, owner uuid.UUID
 	return q.FinishCollectionRun(ctx, run.ID)
 }
 
-func shareWork(ctx context.Context, q *v2queries.Queries, runID uuid.UUID, refresh, prioritize bool) error {
-	if err := q.MatchCollectionRequestWork(ctx, v2queries.MatchCollectionRequestWorkParams{RunID: runID, Refresh: refresh}); err != nil {
+func shareWork(ctx context.Context, q *queries.Queries, runID uuid.UUID, refresh, prioritize bool) error {
+	if err := q.MatchCollectionRequestWork(ctx, queries.MatchCollectionRequestWorkParams{RunID: runID, Refresh: refresh}); err != nil {
 		return err
 	}
 	if err := q.AddSharedWorkOwners(ctx, runID); err != nil {
@@ -340,8 +326,8 @@ func shareWork(ctx context.Context, q *v2queries.Queries, runID uuid.UUID, refre
 	return nil
 }
 
-func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, provider string, id uuid.UUID) (CollectionRequest, error) {
-	req, err := s.q.ProductCollectionRequest(ctx, v2queries.ProductCollectionRequestParams{ID: id, ProductSourceID: owner})
+func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, providerName string, id uuid.UUID) (CollectionRequest, error) {
+	req, err := s.q.ProductCollectionRequest(ctx, queries.ProductCollectionRequestParams{ID: id, ProductSourceID: owner})
 	if err != nil {
 		return CollectionRequest{}, classify(err)
 	}
@@ -349,8 +335,8 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 	if err != nil {
 		return CollectionRequest{}, err
 	}
-	out := CollectionRequest{ID: id, Provider: provider, Execution: req.Execution, ExpiresAt: req.ExpiresAt, Items: make([]RequestWork, 0, len(items))}
-	routes := make(map[v2queries.CollectionRouteAvailableParams]string)
+	out := CollectionRequest{ID: id, Provider: providerName, Execution: req.Execution, ExpiresAt: req.ExpiresAt, Items: make([]RequestWork, 0, len(items))}
+	routes := make(map[queries.CollectionRouteStatusParams]string)
 	for _, item := range items {
 		work := RequestWork{RunID: item.RunID, SourceKey: item.CanonicalSourceKey, Kind: item.Kind, State: item.State,
 			Reason: item.Reason, Reused: item.Reused, StartedAt: item.StartedAt, EndedAt: item.FinishedAt,
@@ -359,33 +345,24 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 		if err := json.Unmarshal(item.Scope, &work.Scope); err != nil {
 			return CollectionRequest{}, err
 		}
-		if provider == "steam" && work.State == "pending" {
+		if providerName == "steam" && work.State == "pending" {
 			work.Scope.EgressRegion, work.Scope.EgressSet = "", "INTL"
 		}
 		if work.State == "pending" {
-			check := v2queries.CollectionRouteAvailableParams{RequestClass: collectors.Class(work.Kind), Region: work.Scope.EgressRegion, EgressSet: work.Scope.EgressSet}
+			check := queries.CollectionRouteStatusParams{RequestClass: provider.Class(work.Kind), RequestCount: int32(provider.MaxRequestsForKind(work.Kind)), Region: work.Scope.EgressRegion, EgressSet: work.Scope.EgressSet}
 			wait, known := routes[check]
 			if !known {
-				available, err := s.q.CollectionRouteAvailable(ctx, check)
+				var err error
+				wait, err = s.q.CollectionRouteStatus(ctx, check)
 				if err != nil {
 					return CollectionRequest{}, err
-				}
-				if !available {
-					wait = "waiting_budget_or_node"
-					configured, err := s.q.CollectionRouteConfigured(ctx, v2queries.CollectionRouteConfiguredParams(check))
-					if err != nil {
-						return CollectionRequest{}, err
-					}
-					if !configured {
-						wait = "no_eligible_egress"
-					}
 				}
 				routes[check] = wait
 			}
 			if wait != "" {
 				work.State, work.Reason = "waiting_budget_or_node", wait
 			} else if work.Reason == "waiting_budget_or_node" {
-				work.State = "waiting_budget_or_node"
+				work.Reason = ""
 			}
 		}
 		out.Items = append(out.Items, work)
@@ -427,7 +404,7 @@ func requestState(items []RequestWork) string {
 }
 
 func (s *Service) Prefill(ctx context.Context, owner uuid.UUID, provider string, id uuid.UUID, source string) ([]PrefillResult, error) {
-	request, err := s.q.ProductCollectionRequest(ctx, v2queries.ProductCollectionRequestParams{ID: id, ProductSourceID: owner})
+	request, err := s.q.ProductCollectionRequest(ctx, queries.ProductCollectionRequestParams{ID: id, ProductSourceID: owner})
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -438,29 +415,13 @@ func (s *Service) Prefill(ctx context.Context, owner uuid.UUID, provider string,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.q.CollectionPrefillResults(ctx, v2queries.CollectionPrefillResultsParams{RequestID: id, SourceKey: key})
+	rows, err := s.q.CollectionPrefillResults(ctx, queries.CollectionPrefillResultsParams{RequestID: id, SourceKey: key})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]PrefillResult, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, PrefillResult{Section: row.Section, Condition: row.ConditionKey, ObservedAt: row.ObservedAt, Data: row.Data})
-	}
-	return out, nil
-}
-
-func (s *Service) ListOnDemandRuns(ctx context.Context) ([]Run, error) {
-	rows, err := s.q.ListOnDemandCollectionRuns(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Run, 0, len(rows))
-	for _, row := range rows {
-		run, err := s.withProgress(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, run)
 	}
 	return out, nil
 }

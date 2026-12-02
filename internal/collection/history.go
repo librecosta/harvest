@@ -6,8 +6,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 type RunHistoryFilter struct {
@@ -47,8 +47,8 @@ func (s *Service) RunHistory(ctx context.Context, filter RunHistoryFilter) (RunH
 	return result, nil
 }
 
-func (filter RunHistoryFilter) query() (v2queries.ListRunHistoryParams, error) {
-	q := v2queries.ListRunHistoryParams{View: filter.View}
+func (filter RunHistoryFilter) query() (queries.ListRunHistoryParams, error) {
+	q := queries.ListRunHistoryParams{View: filter.View}
 	if filter.Limit < 1 || filter.Limit > 50 {
 		return q, ErrInvalid
 	}
@@ -70,7 +70,7 @@ func (filter RunHistoryFilter) query() (v2queries.ListRunHistoryParams, error) {
 		q.PlanID = &id
 	}
 	if filter.Kind != "" {
-		if collectors.Class(filter.Kind) == "" {
+		if provider.Class(filter.Kind) == "" {
 			return q, ErrInvalid
 		}
 		q.Kind = &filter.Kind

@@ -1,10 +1,8 @@
 package center
 
 import (
-	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -13,11 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 const workLease = 150 * time.Second
@@ -80,17 +78,14 @@ type routeChoice struct {
 	kinds  []string
 }
 
-func choices(state network.Heartbeat, catalog bool) []routeChoice {
+func choices(state network.Heartbeat) []routeChoice {
 	var routes []routeChoice
 	for _, node := range state.Nodes {
 		for _, policy := range state.Policies {
 			if policy.EgressGroup != node.EgressGroup {
 				continue
 			}
-			kinds := collectors.KindsForClass(policy.Class)
-			if !catalog {
-				kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == "steam.catalog" })
-			}
+			kinds := provider.KindsForClass(policy.Class)
 			if len(kinds) != 0 {
 				routes = append(routes, routeChoice{node: node, policy: policy, kinds: kinds})
 			}
@@ -109,7 +104,7 @@ func (a *api) claim(c fiber.Ctx) error {
 	if err != nil {
 		return networkReply(c, err)
 	}
-	routes := choices(state, input.Catalog)
+	routes := choices(state)
 	slots := min(input.Slots, state.AvailableSlots, 8)
 	out := protocol.ClaimResponse{Version: protocol.Version, Work: []protocol.Assignment{}, RetryAfterMillis: 1000}
 	if slots <= 0 || len(routes) == 0 {
@@ -122,7 +117,6 @@ func (a *api) claim(c fiber.Ctx) error {
 		route := routes[(start+index)%len(routes)]
 		var reservation network.Grant
 		var selected uuid.UUID
-		var assetPage jsontext.Value
 		claimRoute := collection.ClaimRoute{Region: route.node.Region, Set: route.node.EgressSet, Group: route.node.EgressGroup, Class: route.policy.Class}
 		work, err := a.collection.ClaimReserved(ctx, name, claimRoute, route.kinds, workLease, func(tx pgx.Tx, work collection.Work) error {
 			selected = work.ID
@@ -130,15 +124,8 @@ func (a *api) claim(c fiber.Ctx) error {
 			if err != nil || reused {
 				return err
 			}
-			assetPage, err = a.collection.AssetPage(ctx, tx, work, route.node.EgressGroup, route.node.Region)
-			if err != nil {
-				return err
-			}
-			if work.Kind == "web.assets" {
-				work.Params = nil
-			}
-			request := collectors.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey, Scope: collectors.Scope(work.Scope), Params: work.Params, AssetPage: assetPage}
-			base := collectors.MaxRequests(request)
+			request := provider.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey, Scope: provider.Conditions(work.Scope)}
+			base := provider.MaxRequests(request)
 			if base < 1 {
 				return network.ErrUnavailable
 			}
@@ -166,10 +153,6 @@ func (a *api) claim(c fiber.Ctx) error {
 		}
 		inactive = 0
 		if reservation.ID != uuid.Nil() {
-			work[0].AssetPage = assetPage
-			if work[0].Kind == "web.assets" {
-				work[0].Params = nil
-			}
 			out.Work = append(out.Work, assignment(work[0], reservation))
 		}
 	}
@@ -272,7 +255,7 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 				return err
 			}
 			if submitted.RequestWindowClosed {
-				if err := v2queries.New(tx).RecordNetworkRouteDiagnostic(ctx, v2queries.RecordNetworkRouteDiagnosticParams{
+				if err := queries.New(tx).RecordNetworkRouteDiagnostic(ctx, queries.RecordNetworkRouteDiagnosticParams{
 					ID: grant.ID, ResultCode: "request_budget_window_closed", Reassigned: true,
 				}); err != nil {
 					return err
@@ -291,7 +274,7 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 	return err
 }
 
-func observedWithinGrant(result collectors.Result, grant network.Grant) bool {
+func observedWithinGrant(result provider.Result, grant network.Grant) bool {
 	for _, section := range result.Sections {
 		if section.ObservedAt.Before(grant.ReservedAt) || !section.ObservedAt.Before(grant.ExpiresAt) {
 			return false

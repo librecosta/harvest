@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
@@ -28,7 +28,7 @@ func TestFixedWindowStartsAtUTCEpochBoundary(t *testing.T) {
 func TestAssignedPathMustMatchAllAdvertisedConditions(t *testing.T) {
 	ad := egress.Advertisement{Profile: "regional", ID: egress.Direct, Mode: egress.PreferProxy, Kind: egress.Direct,
 		Region: "HK", State: "healthy", Capacity: 2}
-	node := v2queries.HarvestV2NetworkNode{Profile: ad.Profile, PathID: ad.ID, Region: "HK"}
+	node := queries.HarvestV2NetworkNode{Profile: ad.Profile, PathID: ad.ID, Region: "HK"}
 	paths, err := normalizeAdvertisements([]egress.Advertisement{ad})
 	if err != nil || len(paths) != 1 || paths[0].Region != "hk" {
 		t.Fatalf("path not normalized: %+v, %v", paths, err)
@@ -52,7 +52,7 @@ func TestAssignedPathMustMatchAllAdvertisedConditions(t *testing.T) {
 func TestGrantBindsWorkFenceAndActualRequestClass(t *testing.T) {
 	id, worker := uuid.NewV7(), "worker-cn"
 	input := ReserveInput{LeaseID: id, Generation: 3, Worker: worker, Class: "steam_web_api"}
-	row := v2queries.LockWorkReceiptFenceRow{LeaseID: &id, LeaseGeneration: 3, LeaseOwner: &worker,
+	row := queries.LockWorkReceiptFenceRow{LeaseID: &id, LeaseGeneration: 3, LeaseOwner: &worker,
 		State: "leased", LeaseValid: true, Kind: "steam.players"}
 	if !grantMatchesWork(input, row) {
 		t.Fatal("current Work fence was rejected")

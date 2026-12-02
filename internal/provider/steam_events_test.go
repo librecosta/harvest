@@ -11,12 +11,11 @@ import (
 
 const eventsExample = `{"success":1,"events":[{"appid":730,"gid":"9007199254740993","published":1,"hidden":0,"announcement_body":{"gid":"9007199254740994","event_gid":"9007199254740993","language":0,"headline":"Update","body":"[b]Full[/b]","posttime":1795474927,"commentcount":0}},{"appid":730,"gid":"9007199254740995","published":1,"announcement_body":{"gid":"9007199254740996","event_gid":"9007199254740995","language":6,"headline":"更新","body":"[b]中文版[/b]","posttime":1795474927}}]}`
 
-func TestSteamEventsSDKAndEvidence(t *testing.T) {
-	task := steamMediaTask("730", 1)
-	task.Offer = Offer{SteamEvents, 1, 1, "steam_events_v1"}
+func TestSteamEventsSDKAndProjection(t *testing.T) {
+	task := steamMediaTask("730")
+	task.Kind = SteamEvents
 	task.Params = []byte(`{"language":"schinese"}`)
 	task.Scope.Locale, task.Scope.Region = "zh-cn", ""
-	task.CaptureSteamEvidence = true
 	calls := 0
 	res := acquireSteamEvents(t.Context(), task, browseTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -28,12 +27,11 @@ func TestSteamEventsSDKAndEvidence(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(eventsExample)), Request: r}, nil
 	}))
-	if calls != 1 || res.State != "succeeded" || res.SteamEvidence == nil ||
-		string(res.SteamEvidence.Body) != eventsExample || !ValidSteamEvidence(task, res.SteamEvidence.Body) {
-		t.Fatalf("one attested request with exact evidence required, calls=%d, result=%s", calls, res.State)
+	if calls != 1 || res.State != "succeeded" {
+		t.Fatalf("calls=%d result=%s", calls, res.State)
 	}
-	page, verified, code := readSteamEventPage(res.SteamEvidence.Body, 730, "zh-cn")
-	if !verified || code != "" || len(page.Events) != 2 || page.Events[0].LanguageState != "fallback" ||
+	page, err := ResultObject[steamEventPage](res.Sections[0].Data)
+	if err != nil || len(page.Events) != 2 || page.Events[0].LanguageState != "fallback" ||
 		page.Events[1].LanguageState != "declared_match" || page.Events[0].Comments == nil || *page.Events[0].Comments != 0 ||
 		page.Events[1].Comments != nil || page.Events[0].EventGID == page.Events[0].AnnouncementGID {
 		t.Fatalf("source facts lost: %+v", page)
@@ -65,8 +63,8 @@ func TestSteamEventRecordIdentityAndLongArticles(t *testing.T) {
 	raw := strings.Replace(eventsExample, "[b]Full[/b]", strings.Repeat("article text ", 3200), 1)
 	raw = strings.ReplaceAll(raw, "9007199254740995", "9007199254740993")
 	raw = strings.ReplaceAll(raw, "9007199254740996", "9007199254740994")
-	task := steamMediaTask("730", 1)
-	task.Offer = Offer{SteamEvents, 1, 1, "steam_events_v1"}
+	task := steamMediaTask("730")
+	task.Kind = SteamEvents
 	project := func(input, language string) []SteamEventRecord {
 		t.Helper()
 		task.Scope.Locale = language

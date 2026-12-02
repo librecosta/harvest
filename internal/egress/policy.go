@@ -14,11 +14,10 @@ import (
 )
 
 const (
-	Direct        = "direct"
-	PreferProxy   = "prefer_proxy"
-	RequireProxy  = "require_proxy"
-	MaxPaths      = 32
-	MaxPermitTime = 5 * time.Second
+	Direct       = "direct"
+	PreferProxy  = "prefer_proxy"
+	RequireProxy = "require_proxy"
+	MaxPaths     = 32
 )
 
 var (
@@ -64,49 +63,44 @@ func ProxyKind(s string) bool { return s == "http" || s == "https" || s == "sock
 // Source is fixed to compiled origins or the canonical Web Target.
 // Fixture is set only by the integration test registry.
 type Source struct {
-	Origins              []string
-	WebMethod            string // GET for Web acquisition or HEAD for HTTPS certificate evidence.
-	WebPath              string // Empty means the registered origin root.
-	Candidate            bool   // An immutable homepage Observation can authorize the first path.
-	Robots               bool   // The control plane checks current Robots policy before issuing a permit.
-	RDAP                 bool
-	Steam                bool
-	SteamCatalog         bool   // Supplies a Worker-owned key only on the authorized wire request.
+	Origins   []string
+	WebMethod string // GET for Web acquisition or HEAD for HTTPS certificate evidence.
+	WebPath   string // Empty means the registered origin root.
+
+	RDAP  bool
+	Steam bool
+
 	FixedPath            string // Exact fixed-source path. Redirects are disabled.
 	CanonicalWebRedirect bool   // Permit HTTPS upgrades and the exact www alias for public homepage collection.
+	RespectRobots        bool
 	FixtureNetwork       *FixtureNetwork
 	AllowDirect          bool
 	RequireRegion        bool
-	Replay               bool
-	ContextTimeout       bool // Use the local worker's end-to-end request deadline.
-	MaxRequests          int32
-	MaxBodyBytes         int64
-	ContentTypes         []string
-	Fixture              bool
+
+	MaxRequests  int32
+	MaxBodyBytes int64
+	ContentTypes []string
+	Fixture      bool
 }
 
 func (s Source) Valid() bool {
-	if s.SteamCatalog && (!s.Steam || len(s.Origins) != 1 || s.Origins[0] != "https://partner.steam-api.com" ||
-		s.FixedPath != "/IStoreService/GetAppList/v1/") {
-		return false
-	}
 	if len(s.Origins) > 8 || s.MaxRequests < 1 || s.MaxRequests > 32 ||
 		s.MaxBodyBytes < 1 || s.MaxBodyBytes > 2<<20 || len(s.ContentTypes) < 1 || len(s.ContentTypes) > 8 {
 		return false
 	}
-	if s.Steam && (s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != 1 || !strings.HasPrefix(s.Origins[0], "https://") || s.Fixture || s.Replay || s.MaxRequests != 1) {
+	if s.Steam && (s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != 1 || !strings.HasPrefix(s.Origins[0], "https://") || s.Fixture || s.MaxRequests != 1) {
 		return false
 	}
 	if s.RDAP {
-		return s.WebMethod == "" && s.WebPath == "" && !s.Candidate && !s.Robots && len(s.Origins) == 0 &&
-			s.FixedPath == "" && !s.Fixture && !s.Replay && s.MaxRequests == 2 && s.MaxBodyBytes == RDAPMaxBytes
+		return s.WebMethod == "" && s.WebPath == "" && len(s.Origins) == 0 &&
+			s.FixedPath == "" && !s.Fixture && s.MaxRequests == 2 && s.MaxBodyBytes == RDAPMaxBytes
 	}
 	if s.WebMethod != "" {
-		return len(s.Origins) == 0 && s.FixedPath == "" && !s.Fixture && !s.Replay && s.MaxRequests <= 4 &&
-			(s.WebMethod == "GET" && (s.WebPath == "" || DiscoveryPath(s.WebPath)) && (!s.Candidate || s.Robots) ||
-				s.WebMethod == "HEAD" && s.WebPath == "" && !s.Candidate && !s.Robots && s.MaxRequests == 1)
+		return len(s.Origins) == 0 && s.FixedPath == "" && !s.Fixture && s.MaxRequests <= 3*(1+MaxWebRedirects) &&
+			(s.WebMethod == "GET" && (s.WebPath == "" || DiscoveryPath(s.WebPath)) ||
+				s.WebMethod == "HEAD" && s.WebPath == "" && s.MaxRequests == 1)
 	}
-	if s.WebPath != "" || s.Candidate || s.Robots {
+	if s.WebPath != "" {
 		return false
 	}
 	if len(s.Origins) == 0 || (s.FixedPath != "" && !WebRequestURI(s.FixedPath)) {

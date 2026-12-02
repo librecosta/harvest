@@ -89,7 +89,7 @@ func TestWebHTMLLimitsAndRedaction(t *testing.T) {
 	_, _ = io.WriteString(writer, strings.Repeat("x", webBodyLimit+1))
 	_ = writer.Close()
 	res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}}
-	seg, _ := parseHTTPPage(SegmentScope{}, res, compressed.Bytes(), "", make(webSignals), "")
+	seg, _ := parseHTTPPage(SectionScope{}, res, compressed.Bytes(), "", make(webSignals), "")
 	if seg.State != "unavailable" || seg.Evidence != "body_limit" {
 		t.Fatal("gzip expansion was accepted")
 	}
@@ -110,28 +110,28 @@ func TestBoundedHomepageKeepsMetadataAndSafeRedirectHints(t *testing.T) {
 	const head = `<html lang="en"><head><title>Example &amp; Friends</title>
 		<meta name="description" content="The homepage"><meta property="og:image" content="/cover.png">
 		<link rel="icon" href="/favicon.png"><link rel="canonical" href="/">`
-	page, code := parseHTTPPage(SegmentScope{}, res, []byte(head+"</head><body><script>"+strings.Repeat("x", webBodyLimit)), "body_limit", make(webSignals), origin)
-	value, err := ObservationObject[pageEvidence](page.Data)
+	page, code := parseHTTPPage(SectionScope{}, res, []byte(head+"</head><body><script>"+strings.Repeat("x", webBodyLimit)), "body_limit", make(webSignals), origin)
+	value, err := ResultObject[pageEvidence](page.Data)
 	if err != nil || page.State != "present" || code != "" || value.Title != "Example & Friends" ||
 		value.MetadataScope != "head" || value.Canonical != "https://www.example.org/" || len(value.AssetCandidates) != 1 || value.AssetCandidates[0].Fetchable {
 		t.Fatalf("bounded canonical page: %+v (%s), %v", value, code, err)
 	}
-	if _, _, err := normalizeHTML(Task{ExternalKey: origin}, page.State, page.Data); err != nil {
+	if _, _, err := normalizeHTML(SourceRequest{ExternalKey: origin}, page.State, page.Data); err != nil {
 		t.Fatalf("redirect metadata rejected: %v", err)
 	}
-	pageAfterScript, code := parseHTTPPage(SegmentScope{}, res,
+	pageAfterScript, code := parseHTTPPage(SectionScope{}, res,
 		[]byte("<html><head><script>"+strings.Repeat("x", 80<<10)+"</script><title>After the script</title></head></html>"),
 		"", make(webSignals), origin)
-	after, err := ObservationObject[pageEvidence](pageAfterScript.Data)
+	after, err := ResultObject[pageEvidence](pageAfterScript.Data)
 	if err != nil || code != "" || after.Title != "After the script" {
 		t.Fatalf("head metadata after a bounded large token: %+v, %s / %v", after, code, err)
 	}
-	prefix, code := parseHTTPPage(SegmentScope{}, res, []byte("<html><head><title>New name</title><title>truncated"), "body_timeout", make(webSignals), origin)
+	prefix, code := parseHTTPPage(SectionScope{}, res, []byte("<html><head><title>New name</title><title>truncated"), "body_timeout", make(webSignals), origin)
 	if code != "body_timeout" || !WebHTMLPrefix(prefix.Data) {
 		t.Fatalf("expected a bounded partial page, got %s / %s", prefix.Data, code)
 	}
 	merged, hash, err := MergeWebHTMLPrefix(prefix.Data, page.Data)
-	value, readErr := ObservationObject[pageEvidence](merged)
+	value, readErr := ResultObject[pageEvidence](merged)
 	if err != nil || readErr != nil || hash == "" || value.Title != "New name" || value.Description != "The homepage" || len(value.Icons) != 1 {
 		t.Fatalf("partial update lost prior data: %+v, %v / %v", value, err, readErr)
 	}

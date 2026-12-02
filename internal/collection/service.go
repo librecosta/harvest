@@ -11,31 +11,31 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/database/queries"
 )
 
 type Service struct {
 	pool *pgxpool.Pool
-	q    *v2queries.Queries
+	q    *queries.Queries
 	sync func(context.Context, string) error
 }
 
 func New(pool *pgxpool.Pool, sync func(context.Context, string) error) *Service {
-	return &Service{pool: pool, q: v2queries.New(pool), sync: sync}
+	return &Service{pool: pool, q: queries.New(pool), sync: sync}
 }
 
-func (s *Service) transaction(ctx context.Context, fn func(*v2queries.Queries) error) error {
+func (s *Service) transaction(ctx context.Context, fn func(*queries.Queries) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(s.q.WithTx(tx)) })
 }
 
-func planModel(row v2queries.HarvestV2CollectionPlan) (Plan, error) {
+func planModel(row queries.HarvestV2CollectionPlan) (Plan, error) {
 	p := Plan{ID: row.ID, Revision: row.Revision, NextSlotAt: row.NextSlotAt, LastMissedAt: row.LastMissedAt, UpdatedAt: row.UpdatedAt}
 	p.Provider, p.Kind, p.Enabled = row.Provider, row.Kind, row.Enabled
 	err := errors.Join(json.Unmarshal(row.Schedule, &p.Schedule), json.Unmarshal(row.Scopes, &p.Scopes))
 	return p, err
 }
 
-func runModel(row v2queries.HarvestV2CollectionRun) (Run, error) {
+func runModel(row queries.HarvestV2CollectionRun) (Run, error) {
 	r := Run{ID: row.ID, PlanID: row.PlanID, Provider: row.Provider, Kind: row.Kind, PlanRevision: row.PlanRevision, Execution: row.Execution,
 		SlotAt: row.SlotAt, WindowStart: row.WindowStart, WindowEnd: row.WindowEnd, State: row.State, Result: row.Result,
 		SourceCount: row.SourceCount, WorkCount: row.WorkCount, CompletedCount: row.CompletedCount, PartialCount: row.PartialCount,
@@ -73,14 +73,14 @@ func (s *Service) SavePlan(ctx context.Context, id uuid.UUID, revision int64, in
 	if err != nil {
 		return Plan{}, err
 	}
-	var saved v2queries.HarvestV2CollectionPlan
-	err = s.transaction(ctx, func(q *v2queries.Queries) error {
+	var saved queries.HarvestV2CollectionPlan
+	err = s.transaction(ctx, func(q *queries.Queries) error {
 		now, err := q.CollectionClock(ctx)
 		if err != nil {
 			return err
 		}
 		if id == uuid.Nil() {
-			saved, err = q.CreateCollectionPlan(ctx, v2queries.CreateCollectionPlanParams{ID: uuid.NewV7(), Provider: spec.Provider,
+			saved, err = q.CreateCollectionPlan(ctx, queries.CreateCollectionPlanParams{ID: uuid.NewV7(), Provider: spec.Provider,
 				Kind: spec.Kind, Enabled: spec.Enabled, Schedule: scheduleJSON, Scopes: scopesJSON, NextSlotAt: schedule.next(now)})
 			return classify(err)
 		}
@@ -99,7 +99,7 @@ func (s *Service) SavePlan(ctx context.Context, id uuid.UUID, revision int64, in
 		if existing != spec.Schedule || !current.Enabled && spec.Enabled {
 			next = schedule.next(now)
 		}
-		saved, err = q.UpdateCollectionPlan(ctx, v2queries.UpdateCollectionPlanParams{ID: id, Revision: revision,
+		saved, err = q.UpdateCollectionPlan(ctx, queries.UpdateCollectionPlanParams{ID: id, Revision: revision,
 			Enabled: spec.Enabled, Schedule: scheduleJSON, Scopes: scopesJSON, NextSlotAt: next})
 		return classify(err)
 	})
@@ -133,23 +133,7 @@ func (s *Service) GetRun(ctx context.Context, id uuid.UUID) (Run, error) {
 	return s.withProgress(ctx, row)
 }
 
-func (s *Service) ListRuns(ctx context.Context, planID uuid.UUID) ([]Run, error) {
-	rows, err := s.q.ListCollectionRuns(ctx, planID)
-	if err != nil {
-		return nil, err
-	}
-	runs := make([]Run, 0, len(rows))
-	for _, row := range rows {
-		run, err := s.withProgress(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(runs, run)
-	}
-	return runs, nil
-}
-
-func (s *Service) withProgress(ctx context.Context, row v2queries.HarvestV2CollectionRun) (Run, error) {
+func (s *Service) withProgress(ctx context.Context, row queries.HarvestV2CollectionRun) (Run, error) {
 	run, err := runModel(row)
 	if err != nil || run.State != "running" {
 		return run, err
@@ -163,12 +147,12 @@ func (s *Service) withProgress(ctx context.Context, row v2queries.HarvestV2Colle
 	return run, nil
 }
 
-func createRun(ctx context.Context, q *v2queries.Queries, plan v2queries.HarvestV2CollectionPlan, slot *time.Time, start, end time.Time, execution string) (v2queries.HarvestV2CollectionRun, error) {
-	return q.CreateCollectionRun(ctx, v2queries.CreateCollectionRunParams{ID: uuid.NewV7(), PlanID: &plan.ID, Provider: plan.Provider,
+func createRun(ctx context.Context, q *queries.Queries, plan queries.HarvestV2CollectionPlan, slot *time.Time, start, end time.Time, execution string) (queries.HarvestV2CollectionRun, error) {
+	return q.CreateCollectionRun(ctx, queries.CreateCollectionRunParams{ID: uuid.NewV7(), PlanID: &plan.ID, Provider: plan.Provider,
 		Kind: plan.Kind, PlanRevision: &plan.Revision, Execution: execution, Scopes: plan.Scopes, SlotAt: slot, WindowStart: start, WindowEnd: end})
 }
 
-func planSchedule(plan v2queries.HarvestV2CollectionPlan) (schedule, error) {
+func planSchedule(plan queries.HarvestV2CollectionPlan) (schedule, error) {
 	var spec ScheduleSpec
 	if err := json.Unmarshal(plan.Schedule, &spec); err != nil {
 		return schedule{}, err
@@ -177,8 +161,8 @@ func planSchedule(plan v2queries.HarvestV2CollectionPlan) (schedule, error) {
 }
 
 func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
-	var run v2queries.HarvestV2CollectionRun
-	err := s.transaction(ctx, func(q *v2queries.Queries) error {
+	var run queries.HarvestV2CollectionRun
+	err := s.transaction(ctx, func(q *queries.Queries) error {
 		plan, err := q.LockCollectionPlan(ctx, planID)
 		if err != nil {
 			return classify(err)
@@ -201,7 +185,7 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 			start = now.UTC().Truncate(time.Hour)
 			end = start.Add(time.Hour)
 			slot = &start
-			run, err = q.CollectionRunAtSlot(ctx, v2queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: slot})
+			run, err = q.CollectionRunAtSlot(ctx, queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: slot})
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -217,7 +201,7 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 
 func (s *Service) scheduleDue(ctx context.Context) (bool, error) {
 	var due bool
-	err := s.transaction(ctx, func(q *v2queries.Queries) error {
+	err := s.transaction(ctx, func(q *queries.Queries) error {
 		plan, err := q.NextDueCollectionPlan(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -251,7 +235,7 @@ func (s *Service) scheduleDue(ctx context.Context) (bool, error) {
 				missed = &slot
 			}
 		case errors.Is(err, pgx.ErrNoRows):
-			_, err = q.CollectionRunAtSlot(ctx, v2queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: &slot})
+			_, err = q.CollectionRunAtSlot(ctx, queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: &slot})
 			if errors.Is(err, pgx.ErrNoRows) {
 				_, err = createRun(ctx, q, plan, &slot, slot, next, "scheduled")
 			}
@@ -261,7 +245,7 @@ func (s *Service) scheduleDue(ctx context.Context) (bool, error) {
 		default:
 			return err
 		}
-		return q.AdvanceCollectionPlan(ctx, v2queries.AdvanceCollectionPlanParams{ID: plan.ID, NextSlotAt: next, LastMissedAt: missed})
+		return q.AdvanceCollectionPlan(ctx, queries.AdvanceCollectionPlanParams{ID: plan.ID, NextSlotAt: next, LastMissedAt: missed})
 	})
 	return due, err
 }

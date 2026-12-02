@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	q "github.com/librecosta/harvest/internal/database/v2queries"
+	q "github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/provider"
 )
 

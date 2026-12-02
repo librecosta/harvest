@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"uuid"
 )
 
 func TestCheckedAddress(t *testing.T) {
@@ -89,7 +88,7 @@ func TestCancelledWorkStopsDetachedHTTPDial(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	}
-	transport := routeTransport(nil, false, true, fixture, nil)
+	transport := routeTransport(nil, false, fixture, nil)
 	defer transport.CloseIdleConnections()
 	deadline, cancelDeadline := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancelDeadline()
@@ -194,7 +193,7 @@ func TestDisabledEndpointCannotSend(t *testing.T) {
 	gate := new(testGate)
 	s := pool.Session(t.Context(), Plan{Profile: "strict", Mode: RequireProxy, Paths: paths}, Source{
 		Origins: []string{origin.URL}, AllowDirect: true, MaxRequests: 1, MaxBodyBytes: 1024, ContentTypes: []string{"text/plain"}, Fixture: true,
-	}, "scope", "fixture.network", gate)
+	}, "fixture.network", 2*time.Second, gate.admit, WebDestination{})
 	defer s.Close()
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL, nil)
 	if resp, err := s.Client().Do(req); !errors.Is(err, ErrUnavailable) {
@@ -210,12 +209,10 @@ func TestDisabledEndpointCannotSend(t *testing.T) {
 
 type testGate struct{ acquired, finished atomic.Int32 }
 
-func (g *testGate) Acquire(context.Context, Intent) (Grant, error) {
+func (g *testGate) admit(context.Context, Request) (Admission, error) {
 	g.acquired.Add(1)
-	return Grant{ID: uuid.NewV7(), LeaseMS: 2000}, nil
+	return Admission{Complete: func(Usage) { g.finished.Add(1) }}, nil
 }
-
-func (g *testGate) Finish(context.Context, uuid.UUID, Usage) { g.finished.Add(1) }
 
 func TestTransportDoesNotReplayReusedConnection(t *testing.T) {
 	var hits atomic.Int32
@@ -237,8 +234,8 @@ func TestTransportDoesNotReplayReusedConnection(t *testing.T) {
 	defer pool.Close()
 	gate := new(testGate)
 	s := pool.Session(t.Context(), Plan{Profile: "direct", Mode: Direct, Paths: pool.Advertise(1)}, Source{
-		Origins: []string{origin.URL}, AllowDirect: true, Replay: true, MaxRequests: 3, MaxBodyBytes: 32, ContentTypes: []string{"text/plain"}, Fixture: true,
-	}, "scope", "fixture.network", gate)
+		Origins: []string{origin.URL}, AllowDirect: true, MaxRequests: 3, MaxBodyBytes: 32, ContentTypes: []string{"text/plain"}, Fixture: true,
+	}, "fixture.network", 2*time.Second, gate.admit, WebDestination{})
 	defer s.Close()
 	get := func() (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL, nil)

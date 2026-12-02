@@ -85,30 +85,30 @@ func normalizeDNSParams(input jsontext.Value) (jsontext.Value, error) {
 	return json.Marshal(p)
 }
 
-func dnsScopes(t Task) []SegmentScope {
+func dnsScopes(t SourceRequest) []SectionScope {
 	params, _ := Object[dnsParams](t.Params)
-	scopes := make([]SegmentScope, 0, len(params.Types))
+	scopes := make([]SectionScope, 0, len(params.Types))
 	for _, kind := range params.Types {
 		scope := webScope(t, "dns")
-		scope.Dimensions["rrtype"] = kind
+		scope.Dimensions = map[string]string{"rrtype": kind}
 		scope.Dimensions["resolver"] = resolverID
 		scopes = append(scopes, scope)
 	}
 	return scopes
 }
 
-func acquireDNS(ctx context.Context, task Task, client egress.Client) Result {
+func acquireDNS(ctx context.Context, task SourceRequest, client egress.Client) Result {
 	scopes := dnsScopes(task)
 	name, err := dnsmessage.NewName(task.ExternalKey + ".")
 	if err != nil || len(scopes) == 0 {
 		return Result{State: "failed", Code: "invalid_payload"}
 	}
 	var code string
-	var segments []Segment
+	var segments []Section
 	for _, scope := range scopes {
 		// A source refusal, quota block or invalid route ends the fanout.
 		switch code {
-		case "upstream_throttled", "upstream_auth", "network_quota_deferred", "network_budget_exhausted", "policy_denied":
+		case "upstream_throttled", "upstream_unauthorized", "upstream_forbidden", "network_quota_deferred", "network_budget_exhausted", "policy_denied":
 			segments = append(segments, webSegment(scope, "not_covered", "", nil))
 			continue
 		}
@@ -126,9 +126,9 @@ func acquireDNS(ctx context.Context, task Task, client egress.Client) Result {
 	return webResult(scopes, code, segments...)
 }
 
-func lookupDoH(ctx context.Context, client egress.Client, name dnsmessage.Name, scope SegmentScope) (Segment, string) {
-	unavailable := func(code string) (Segment, string) { return webSegment(scope, "unavailable", code, nil), code }
-	invalid := func() (Segment, string) { return webSegment(scope, "invalid", "dns_invalid", nil), "dns_invalid" }
+func lookupDoH(ctx context.Context, client egress.Client, name dnsmessage.Name, scope SectionScope) (Section, string) {
+	unavailable := func(code string) (Section, string) { return webSegment(scope, "unavailable", code, nil), code }
+	invalid := func() (Section, string) { return webSegment(scope, "invalid", "dns_invalid", nil), "dns_invalid" }
 	kind := scope.Dimensions["rrtype"]
 	question := dnsmessage.Question{Name: name, Type: recordTypes[kind], Class: dnsmessage.ClassINET}
 	query := dnsmessage.Message{
@@ -343,8 +343,8 @@ func validRecord(t dnsmessage.Type, v dnsRecord) bool {
 	return false
 }
 
-func normalizeDNS(task Task, scope SegmentScope, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
-	v, err := ObservationObject[dnsEvidence](value)
+func normalizeDNS(task SourceRequest, scope SectionScope, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	v, err := ResultObject[dnsEvidence](value)
 	valid := err == nil && v.Domain == task.ExternalKey && v.Type == scope.Dimensions["rrtype"] &&
 		v.Resolver == resolverID && v.Vantage == "recursive_doh" && v.Records != nil && len(v.Records) <= maxDNSRecords &&
 		validVantage(v.EgressKind) && (v.EgressRegion == "" || v.EgressRegion == task.Scope.EgressRegion)

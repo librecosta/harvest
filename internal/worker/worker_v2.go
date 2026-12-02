@@ -14,10 +14,10 @@ import (
 	"uuid"
 
 	"github.com/librecosta/harvest/internal/collection"
-	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/protocol"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 const (
@@ -26,7 +26,7 @@ const (
 	claimInterval       = 500 * time.Millisecond
 )
 
-type executeCollection func(context.Context, collectors.Request, collectors.NetworkOptions) (collectors.Result, error)
+type executeCollection func(context.Context, provider.Request, provider.NetworkOptions) (provider.Result, error)
 
 type activeWork struct {
 	assignment protocol.Assignment
@@ -58,7 +58,7 @@ func Run(ctx context.Context, cfg config.V2Worker, logger *slog.Logger) error {
 	}
 	pool := egress.NewPool(cfg.Egress)
 	defer pool.Close()
-	r := newRuntime(cfg, logger, pool, collectors.NewExecutor(pool).Collect)
+	r := newRuntime(cfg, logger, pool, provider.NewExecutor(pool).Collect)
 	defer r.api.http.CloseIdleConnections()
 	if err := r.rates.loadStore(cfg.StateFile, cfg.Name); err != nil {
 		return err
@@ -159,7 +159,7 @@ func (r *runtime) heartbeats(ctx context.Context) error {
 		var heartbeat protocol.HeartbeatResponse
 		status, err := r.api.request(ctx, protocol.HeartbeatPath, protocol.HeartbeatRequest{
 			Version: protocol.Version, BootID: r.boot, Paths: r.pool.Advertise(int32(r.cfg.Concurrency)),
-			Leases: leases, Catalog: r.cfg.SteamCatalogKey != "",
+			Leases: leases,
 		}, &heartbeat)
 		if err == nil {
 			if heartbeat.Version != protocol.Version {
@@ -223,7 +223,7 @@ func (r *runtime) claims(ctx context.Context) {
 		if authorized && slots > 0 && r.rates.healthy() {
 			var claim protocol.ClaimResponse
 			status, err := r.api.request(ctx, protocol.ClaimPath, protocol.ClaimRequest{
-				Version: protocol.Version, BootID: r.boot, Slots: slots, Catalog: r.cfg.SteamCatalogKey != "",
+				Version: protocol.Version, BootID: r.boot, Slots: slots,
 			}, &claim)
 			switch {
 			case status == http.StatusConflict || status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -245,10 +245,10 @@ func (r *runtime) claims(ctx context.Context) {
 
 func (r *runtime) startWork(ctx context.Context, a protocol.Assignment) {
 	w := a.Work
-	req := collectors.Request{Provider: w.Provider, Kind: w.Kind, Key: w.CanonicalSourceKey, Scope: collectors.Scope(w.Scope), Params: w.Params, AssetPage: w.AssetPage}
+	req := provider.Request{Provider: w.Provider, Kind: w.Kind, Key: w.CanonicalSourceKey, Scope: provider.Conditions(w.Scope)}
 	now := time.Now()
 	deadline := assignmentDeadline(now, a)
-	if !validAssignment(a, req) || !now.Before(deadline) || !a.ValidFrom.Before(deadline) || req.Kind == "steam.catalog" && r.cfg.SteamCatalogKey == "" {
+	if !validAssignment(a, req) || !now.Before(deadline) || !a.ValidFrom.Before(deadline) {
 		return
 	}
 	r.mu.Lock()
@@ -287,12 +287,12 @@ func assignmentDeadline(received time.Time, a protocol.Assignment) time.Time {
 	return deadline.Add(-authorizationMargin)
 }
 
-func validAssignment(a protocol.Assignment, req collectors.Request) bool {
+func validAssignment(a protocol.Assignment, req provider.Request) bool {
 	w := a.Work
 	if w.ID == uuid.Nil() || w.RunID == uuid.Nil() || w.LeaseID == uuid.Nil() || w.LeaseGeneration < 1 ||
 		a.AllowanceID == uuid.Nil() || a.ValidUntil.After(w.LeaseUntil) || len(a.Group) == 0 || len(a.Group) > 80 ||
 		!a.RequestUntil.IsZero() && (a.RequestUntil.After(a.ValidUntil) || !a.RequestUntil.After(a.ValidFrom)) ||
-		a.Class == "" || a.Class != collectors.Class(req.Kind) || collectors.MaxRequests(req) == 0 ||
+		a.Class == "" || a.Class != provider.Class(req.Kind) || provider.MaxRequests(req) == 0 ||
 		a.Requests <= 0 || a.Requests > 128 || a.Requests > a.Policy.Requests || !validPolicy(a.Policy) || len(a.Network.Paths) != 1 {
 		return false
 	}
