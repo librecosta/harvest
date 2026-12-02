@@ -97,6 +97,10 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 			return func(used collectors.Usage) {
 				release(used)
 				usage.complete(a.Policy, used)
+				if used.Outcome == "transport" && used.FailureStage != "" {
+					r.log.Warn("upstream transport failed", "work_id", a.Work.ID, "kind", a.Work.Kind,
+						"egress_group", a.Group, "stage", used.FailureStage, "latency_ms", used.Latency.Milliseconds())
+				}
 			}, nil
 		},
 	}

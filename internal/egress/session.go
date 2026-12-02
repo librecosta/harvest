@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ type Usage struct {
 	LatencyMS        int64          `json:"latency_ms"`
 	ThrottleSeconds  int32          `json:"throttle_seconds,omitempty"`
 	RetryAfter       time.Duration  `json:"-"`
+	FailureStage     string         `json:"-"`
 	RedirectDigest   string         `json:"redirect_digest,omitempty"`
 	BootstrapAttempt bool           `json:"bootstrap_attempt,omitempty"`
 	Bootstrap        jsontext.Value `json:"bootstrap,omitzero"`
@@ -335,7 +337,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		s.gate.Finish(context.WithoutCancel(ctx), grant.ID, u)
 	}
 	if wire.Err() != nil {
-		finish(Usage{Outcome: "transport"}, nil, false)
+		finish(Usage{Outcome: "transport", FailureStage: "request_deadline"}, nil, false)
 		return nil, ErrUnavailable
 	}
 	metadataBytes = requestBytes
@@ -349,7 +351,14 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		r = r.Clone(r.Context())
 		r.URL, r.Host = endpoint, ""
 	}
-	request := r.Clone(wire)
+	var tlsHandshake, connected, wroteRequest atomic.Bool
+	trace := &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { tlsHandshake.Store(true) },
+		TLSHandshakeDone:  func(_ tls.ConnectionState, err error) { tlsHandshake.Store(err != nil) },
+		GotConn:           func(httptrace.GotConnInfo) { connected.Store(true) },
+		WroteRequest:      func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
+	}
+	request := r.Clone(httptrace.WithClientTrace(wire, trace))
 	if s.source.SteamCatalog {
 		request.Header.Set("X-WebAPI-Key", s.target.SteamCatalogKey)
 	}
@@ -362,7 +371,20 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 	res, err := path.transport.RoundTrip(request)
 	if err != nil {
 		wireErr := wire.Err()
-		finish(Usage{Outcome: "transport"}, err, false)
+		failureStage := "connection"
+		switch {
+		case errors.Is(err, errResolve):
+			failureStage = "dns"
+		case errors.Is(err, ErrProxy):
+			failureStage = "proxy_connect"
+		case tlsHandshake.Load():
+			failureStage = "tls_handshake"
+		case wroteRequest.Load():
+			failureStage = "response_headers"
+		case connected.Load():
+			failureStage = "request_write"
+		}
+		finish(Usage{Outcome: "transport", FailureStage: failureStage}, err, false)
 		if wireErr := ctx.Err(); wireErr != nil {
 			return nil, wireErr
 		}
@@ -568,12 +590,12 @@ func (b *responseBody) Read(p []byte) (int, error) {
 	n, err := b.inner.Read(p[:min(int64(len(p)), left+1)])
 	if int64(n) > left {
 		b.read.Add(left)
-		b.done("policy")
+		b.done("policy", "")
 		return int(left), ErrBudget
 	}
 	b.read.Add(int64(n))
 	if err == io.EOF {
-		b.done(b.status)
+		b.done(b.status, "")
 	} else if err != nil {
 		err = ErrUnavailable
 		if b.ctx != nil && b.ctx.Err() != nil {
@@ -589,17 +611,17 @@ func (b *responseBody) timeout() {
 	if status == "success" {
 		status = "transport"
 	}
-	b.done(status)
+	b.done(status, "response_body")
 }
 
-func (b *responseBody) Close() error { return b.done(b.status) }
+func (b *responseBody) Close() error { return b.done(b.status, "") }
 
-func (b *responseBody) done(status string) error {
+func (b *responseBody) done(status, failureStage string) error {
 	b.once.Do(func() {
 		if b.inner.Close() != nil {
 			b.closeErr = ErrUnavailable
 		}
-		b.finish(Usage{Outcome: status, Bytes: b.read.Load()})
+		b.finish(Usage{Outcome: status, Bytes: b.read.Load(), FailureStage: failureStage})
 	})
 	return b.closeErr
 }

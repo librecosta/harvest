@@ -20,6 +20,7 @@ import (
 
 var (
 	errConnect      = errors.New("network_connect_failed")
+	errResolve      = errors.Join(ErrUnavailable, errors.New("network_dns_failed"))
 	errProxyRefused = errors.Join(ErrPolicy, errors.New("proxy_handshake_refused"))
 )
 
@@ -35,7 +36,7 @@ func checkedAddress(ctx context.Context, lookup lookupIP, address string, fixtur
 	}
 	addresses, err := lookup(ctx, "ip", host)
 	if err != nil || len(addresses) == 0 {
-		return "", ErrUnavailable
+		return "", errResolve
 	}
 	// Reject mixed public/private answers and hand only a numeric destination
 	// to the dialer or proxy. Neither can re-resolve the checked source name.

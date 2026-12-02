@@ -23,10 +23,11 @@ type RoundTrip struct {
 }
 
 type Usage struct {
-	Outcome    string
-	RetryAfter time.Duration
-	Latency    time.Duration
-	Bytes      int64
+	Outcome      string
+	FailureStage string
+	RetryAfter   time.Duration
+	Latency      time.Duration
+	Bytes        int64
 }
 
 type NetworkOptions struct {
@@ -240,5 +241,6 @@ func (g *localGate) Finish(_ context.Context, id uuid.UUID, usage egress.Usage) 
 			e.mu.Unlock()
 		}
 	}
-	c.complete(Usage{usage.Outcome, usage.RetryAfter, time.Since(c.start), usage.Bytes})
+	c.complete(Usage{Outcome: usage.Outcome, FailureStage: usage.FailureStage, RetryAfter: usage.RetryAfter,
+		Latency: time.Since(c.start), Bytes: usage.Bytes})
 }
