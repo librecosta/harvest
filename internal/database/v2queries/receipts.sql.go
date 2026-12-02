@@ -39,7 +39,7 @@ func (q *Queries) GetWorkReceipt(ctx context.Context, arg GetWorkReceiptParams) 
 
 const lockWorkReceiptFence = `-- name: LockWorkReceiptFence :one
 SELECT i.id, i.canonical_source_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation,
-    i.started_at, i.lease_until, r.provider, r.kind, r.window_start, r.window_end,
+    i.started_at, i.lease_until, i.attempt_limit, i.prior_partial, r.provider, r.kind, r.window_start, r.window_end,
     coalesce(i.lease_until > clock_timestamp(), false)::boolean AS lease_valid
 FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
 WHERE i.id = $1 FOR UPDATE OF i
@@ -55,6 +55,8 @@ type LockWorkReceiptFenceRow struct {
 	LeaseGeneration    int64
 	StartedAt          *time.Time
 	LeaseUntil         *time.Time
+	AttemptLimit       *int32
+	PriorPartial       bool
 	Provider           string
 	Kind               string
 	WindowStart        time.Time
@@ -75,6 +77,8 @@ func (q *Queries) LockWorkReceiptFence(ctx context.Context, id uuid.UUID) (LockW
 		&i.LeaseGeneration,
 		&i.StartedAt,
 		&i.LeaseUntil,
+		&i.AttemptLimit,
+		&i.PriorPartial,
 		&i.Provider,
 		&i.Kind,
 		&i.WindowStart,

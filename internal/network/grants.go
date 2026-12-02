@@ -38,6 +38,7 @@ type Grant struct {
 	Boot              uuid.UUID            `json:"boot"`
 	NodeID            uuid.UUID            `json:"node_id"`
 	Region            string               `json:"region"`
+	EgressSet         string               `json:"egress_set,omitempty"`
 	EgressGroup       string               `json:"egress_group"`
 	Class             string               `json:"class"`
 	Requests          int                  `json:"requests"`
@@ -55,7 +56,7 @@ type Grant struct {
 
 func grantModel(row v2queries.HarvestV2NetworkGrant) (Grant, error) {
 	grant := Grant{ID: row.ID, WorkID: row.WorkID, LeaseID: row.LeaseID, Generation: row.Generation,
-		Worker: row.WorkerID, Boot: row.BootID, NodeID: row.NodeID, Region: row.Region, EgressGroup: row.EgressGroup,
+		Worker: row.WorkerID, Boot: row.BootID, NodeID: row.NodeID, Region: row.Region, EgressSet: row.EgressSet, EgressGroup: row.EgressGroup,
 		Class: row.Class, Requests: int(row.Requests), Slots: int(row.Slots), ReservedAt: row.ReservedAt, ExpiresAt: row.ExpiresAt,
 		SettledAt: row.SettledAt, Used: row.Used, Unused: row.Unused, RetryAfterSeconds: row.RetryAfterSeconds, LatencyMillis: row.LatencyMillis}
 	err := errors.Join(json.Unmarshal(row.Policy, &grant.Policy), json.Unmarshal(row.Advertisement, &grant.Advertisement))
@@ -93,11 +94,15 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	}
 	var scope struct {
 		Region string `json:"egress_region"`
+		Set    string `json:"egress_set"`
 	}
 	if err := json.Unmarshal(work.Scope, &scope); err != nil {
 		return Grant{}, err
 	}
-	if scope.Region != "" && !strings.EqualFold(scope.Region, node.Region) {
+	if work.Provider == "steam" {
+		scope.Region, scope.Set = "", "INTL"
+	}
+	if scope.Region != "" && !strings.EqualFold(scope.Region, node.Region) || scope.Set != "" && scope.Set != node.EgressSet {
 		return Grant{}, ErrUnavailable
 	}
 	group, err := q.LockNetworkGroup(ctx, node.EgressGroup)
@@ -161,6 +166,9 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	if expires.Sub(now) < 3*time.Second {
 		return Grant{}, ErrUnavailable
 	}
+	if err := q.InitWorkAttemptLimit(ctx, v2queries.InitWorkAttemptLimitParams{ID: work.ID, AttemptLimit: &policy.MaxAttempts}); err != nil {
+		return Grant{}, err
+	}
 	policyJSON, err := json.Marshal(policyModel(policy))
 	if err != nil {
 		return Grant{}, err
@@ -170,7 +178,7 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 		return Grant{}, err
 	}
 	row, err := q.CreateNetworkGrant(ctx, v2queries.CreateNetworkGrantParams{ID: input.ID, WorkID: input.WorkID, LeaseID: input.LeaseID,
-		Generation: input.Generation, WorkerID: input.Worker, BootID: input.Boot, NodeID: node.ID, Region: node.Region,
+		Generation: input.Generation, WorkerID: input.Worker, BootID: input.Boot, NodeID: node.ID, Region: node.Region, EgressSet: node.EgressSet,
 		EgressGroup: node.EgressGroup, Class: input.Class, AccountID: policy.AccountID, Requests: int32(input.Requests), Slots: int32(input.Slots),
 		Policy: policyJSON, Advertisement: adJSON, ReservedAt: now, ExpiresAt: expires})
 	if err != nil {

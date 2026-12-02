@@ -54,6 +54,7 @@ type NodeSpec struct {
 	Profile     string    `json:"profile"`
 	PathID      string    `json:"path_id"`
 	Region      string    `json:"region"`
+	EgressSet   string    `json:"egress_set,omitempty"`
 	EgressGroup string    `json:"egress_group"`
 	Enabled     bool      `json:"enabled"`
 }
@@ -127,7 +128,7 @@ func label(input string) bool {
 }
 
 func regionCode(input string) bool {
-	return len(input) <= 24 && label(input) && !strings.Contains(input, ".")
+	return len(input) <= 24 && label(input) && !strings.Contains(input, ".") && !strings.EqualFold(input, "INTL") && !strings.EqualFold(input, "AUTO")
 }
 
 func validClass(class string) bool {
@@ -162,7 +163,7 @@ func workerModel(row v2queries.HarvestV2NetworkWorker) Worker {
 
 func nodeModel(row v2queries.HarvestV2NetworkNode) Node {
 	return Node{NodeSpec: NodeSpec{ID: row.ID, Worker: row.WorkerID, Profile: row.Profile, PathID: row.PathID,
-		Region: row.Region, EgressGroup: row.EgressGroup, Enabled: row.Enabled}, Revision: row.Revision}
+		Region: row.Region, EgressSet: row.EgressSet, EgressGroup: row.EgressGroup, Enabled: row.Enabled}, Revision: row.Revision}
 }
 
 func policyModel(row v2queries.HarvestV2NetworkPolicy) Policy {
@@ -199,16 +200,25 @@ func (s *Service) SaveNode(ctx context.Context, spec NodeSpec, expected int64) (
 		return Node{}, ErrInvalid
 	}
 	region := strings.ToUpper(spec.Region)
+	spec.EgressSet = strings.ToUpper(spec.EgressSet)
+	if spec.EgressSet == "" && region == "CN" {
+		spec.EgressSet = "CN"
+	}
+	if region == "INTL" || region == "AUTO" ||
+		spec.EgressSet != "" && spec.EgressSet != "CN" && spec.EgressSet != "INTL" ||
+		spec.EgressSet == "CN" && region != "CN" || spec.EgressSet == "INTL" && region == "CN" {
+		return Node{}, ErrInvalid
+	}
 	if expected == 0 {
 		if spec.ID == uuid.Nil() {
 			spec.ID = uuid.NewV7()
 		}
 		row, err := s.q.CreateNetworkNode(ctx, v2queries.CreateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
-			PathID: spec.PathID, Region: region, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled})
+			PathID: spec.PathID, Region: region, EgressSet: spec.EgressSet, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled})
 		return nodeModel(row), classify(err)
 	}
 	row, err := s.q.UpdateNetworkNode(ctx, v2queries.UpdateNetworkNodeParams{ID: spec.ID, WorkerID: spec.Worker, Profile: spec.Profile,
-		PathID: spec.PathID, Region: region, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled, Revision: expected})
+		PathID: spec.PathID, Region: region, EgressSet: spec.EgressSet, EgressGroup: spec.EgressGroup, Enabled: spec.Enabled, Revision: expected})
 	return nodeModel(row), classify(err)
 }
 

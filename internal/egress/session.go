@@ -358,7 +358,11 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		GotConn:           func(httptrace.GotConnInfo) { connected.Store(true) },
 		WroteRequest:      func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
 	}
-	request := r.Clone(httptrace.WithClientTrace(wire, trace))
+	requestCtx := httptrace.WithClientTrace(wire, trace)
+	if deadline, ok := wire.Deadline(); ok {
+		requestCtx = context.WithValue(requestCtx, dialDeadlineKey{}, deadline)
+	}
+	request := r.Clone(requestCtx)
 	if s.source.SteamCatalog {
 		request.Header.Set("X-WebAPI-Key", s.target.SteamCatalogKey)
 	}
@@ -384,9 +388,13 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		case connected.Load():
 			failureStage = "request_write"
 		}
+		if errors.Is(err, ErrPolicy) {
+			finish(Usage{Outcome: "policy", FailureStage: failureStage}, nil, false)
+			return nil, ErrPolicy
+		}
 		finish(Usage{Outcome: "transport", FailureStage: failureStage}, err, false)
-		if wireErr := ctx.Err(); wireErr != nil {
-			return nil, wireErr
+		if parentErr := ctx.Err(); parentErr != nil {
+			return nil, parentErr
 		}
 		if s.source.WebMethod != "" || s.source.RDAP || s.source.Steam {
 			var verify *tls.CertificateVerificationError

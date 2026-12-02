@@ -15,6 +15,9 @@ import (
 
 // Tick closes expired windows, advances due plans, and prepares new Runs. It can be retried after a restart.
 func (s *Service) Tick(ctx context.Context) error {
+	if err := s.q.ExhaustExpiredRouteAttempts(ctx); err != nil {
+		return err
+	}
 	if err := s.q.CancelRevokedCollectionWork(ctx); err != nil {
 		return err
 	}
@@ -179,15 +182,19 @@ func validLease(worker string, lease time.Duration) bool {
 
 // Claim selects one Run for the batch and leases only work matching the authorized egress regions.
 func (s *Service) Claim(ctx context.Context, worker string, egressRegions []string, limit int, lease time.Duration) ([]Work, error) {
-	return s.claim(ctx, worker, egressRegions, []string{}, limit, lease, nil)
+	return s.claim(ctx, worker, egressRegions, []string{}, ClaimRoute{}, limit, lease, nil)
+}
+
+type ClaimRoute struct {
+	Region, Set, Group, Class string
 }
 
 // ClaimReserved grants one unit of Work and reserves its network allowance in the same transaction.
-func (s *Service) ClaimReserved(ctx context.Context, worker, region string, kinds []string, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
-	return s.claim(ctx, worker, []string{region}, kinds, 1, lease, reserve)
+func (s *Service) ClaimReserved(ctx context.Context, worker string, route ClaimRoute, kinds []string, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
+	return s.claim(ctx, worker, []string{route.Region}, kinds, route, 1, lease, reserve)
 }
 
-func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds []string, limit int, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
+func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds []string, route ClaimRoute, limit int, lease time.Duration, reserve func(pgx.Tx, Work) error) ([]Work, error) {
 	if !validLease(worker, lease) || limit < 1 || limit > maxBatch || len(egressRegions) > maxBatch {
 		return nil, ErrInvalid
 	}
@@ -201,7 +208,8 @@ func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds
 	work := make([]Work, 0, limit)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		run, err := q.PickCollectionRun(ctx, v2queries.PickCollectionRunParams{EgressRegions: regions, Kinds: kinds})
+		run, err := q.PickCollectionRun(ctx, v2queries.PickCollectionRunParams{EgressRegions: regions, Kinds: kinds,
+			RouteRegion: route.Region, RouteSet: route.Set, RouteGroup: route.Group, RouteClass: route.Class})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -210,7 +218,8 @@ func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds
 		}
 		leaseID := uuid.NewV7()
 		rows, err := q.ClaimCollectionWork(ctx, v2queries.ClaimCollectionWorkParams{RunID: run.ID, Take: int32(limit),
-			EgressRegions: regions, LeaseOwner: worker, LeaseID: leaseID, LeaseSeconds: int32(lease / time.Second)})
+			EgressRegions: regions, LeaseOwner: worker, LeaseID: leaseID, LeaseSeconds: int32(lease / time.Second),
+			RouteRegion: route.Region, RouteSet: route.Set, RouteGroup: route.Group, RouteClass: route.Class})
 		if err != nil {
 			return err
 		}
@@ -220,6 +229,9 @@ func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds
 				WindowEnd: run.WindowEnd, LeaseUntil: *row.LeaseUntil, Params: row.Params}
 			if err := json.Unmarshal(row.Scope, &item.Scope); err != nil {
 				return err
+			}
+			if route.Group != "" && run.Provider == "steam" {
+				item.Scope.EgressRegion, item.Scope.EgressSet = "", "INTL"
 			}
 			if reserve != nil {
 				if err := reserve(tx, item); err != nil {
@@ -275,25 +287,34 @@ func (s *Service) DeferWork(ctx context.Context, tx pgx.Tx, worker string, token
 	return err
 }
 
-// ReuseTLS completes a TLS unit with equivalent verified evidence already in
+// ReuseNetworkEvidence completes HTTP and TLS work using compatible results already in
 // its own window. It does not create a new observation or network attempt.
-func (s *Service) ReuseTLS(ctx context.Context, tx pgx.Tx, worker, region, group string, work Work) (bool, error) {
-	if work.Kind != "web.tls" || group == "" {
+func (s *Service) ReuseNetworkEvidence(ctx context.Context, tx pgx.Tx, worker, region, group string, work Work) (bool, error) {
+	if group == "" || work.Kind != "web.http" && work.Kind != "web.tls" {
 		return false, nil
 	}
-	condition, err := json.Marshal(map[string]string{"egress_region": strings.ToUpper(region)})
-	if err != nil {
-		return false, err
-	}
 	q := s.q.WithTx(tx)
-	current, err := q.EquivalentCurrentTLS(ctx, v2queries.EquivalentCurrentTLSParams{
-		SourceKey: work.CanonicalSourceKey, ConditionKey: string(condition), EgressGroup: group,
-		WindowStart: work.WindowStart, WindowEnd: work.WindowEnd,
-	})
+	var current bool
+	var err error
+	var reason string
+	if work.Kind == "web.http" {
+		reason = "reused_current_http"
+		current, err = q.EquivalentCurrentHTTP(ctx, v2queries.EquivalentCurrentHTTPParams{SourceKey: work.CanonicalSourceKey,
+			RunID: work.RunID, Region: region, EgressGroup: group, Automatic: work.Scope.EgressRegion == "" && work.Scope.EgressSet == ""})
+	} else {
+		reason = "reused_current_tls"
+		condition, marshalErr := json.Marshal(map[string]string{"egress_region": strings.ToUpper(region)})
+		if marshalErr != nil {
+			return false, marshalErr
+		}
+		current, err = q.EquivalentCurrentTLS(ctx, v2queries.EquivalentCurrentTLSParams{
+			SourceKey: work.CanonicalSourceKey, ConditionKey: string(condition), EgressGroup: group,
+			WindowStart: work.WindowStart, WindowEnd: work.WindowEnd,
+		})
+	}
 	if err != nil || !current {
 		return false, err
 	}
-	reason := "reused_current_tls"
 	count, err := q.CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{
 		ID: work.ID, LeaseID: work.LeaseID, LeaseOwner: worker, LeaseGeneration: work.LeaseGeneration,
 		NextState: "completed", Reason: &reason,

@@ -43,6 +43,21 @@ func (s *Service) Submit(ctx context.Context, worker, trustedRegion string, toke
 
 // SubmitReserved settles network accounting inside the work and result commit.
 func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input collectors.Result, settle func(pgx.Tx) error) (Receipt, error) {
+	return s.submit(ctx, worker, trustedRegion, trustedGroup, token, input, nil, settle)
+}
+
+type RouteFeedback struct {
+	GrantID                        uuid.UUID
+	Used, RetryAfter, RetrySeconds int
+	LatencyMillis                  int64
+	FailureStage                   string
+}
+
+func (s *Service) SubmitRouted(ctx context.Context, worker, region, group string, token LeaseToken, input collectors.Result, feedback RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
+	return s.submit(ctx, worker, region, group, token, input, &feedback, settle)
+}
+
+func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGroup string, token LeaseToken, input collectors.Result, feedback *RouteFeedback, settle func(pgx.Tx) error) (Receipt, error) {
 	region := strings.ToUpper(trustedRegion)
 	if worker == "" || len(worker) > 128 || !validRegion(region) || !strings.EqualFold(input.EgressRegion, region) ||
 		token.ID == uuid.Nil() || token.LeaseID == uuid.Nil() || token.LeaseGeneration < 1 {
@@ -66,13 +81,12 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 		if err != nil {
 			return err
 		}
-		if row.LeaseID == nil || *row.LeaseID != token.LeaseID || row.LeaseOwner == nil || *row.LeaseOwner != worker ||
-			row.LeaseGeneration != token.LeaseGeneration || row.StartedAt == nil || row.LeaseUntil == nil {
-			return ErrLeaseConflict
-		}
 		var scope Scope
 		if err := json.Unmarshal(row.Scope, &scope); err != nil {
 			return err
+		}
+		if feedback != nil && row.Provider == "steam" {
+			scope.EgressRegion, scope.EgressSet = "", "INTL"
 		}
 		if scope.EgressRegion != "" && scope.EgressRegion != region {
 			return ErrLeaseConflict
@@ -82,7 +96,13 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 			return err
 		}
 		replay := err == nil
-		if !replay && (row.State != "leased" || !row.LeaseValid) {
+		if replay {
+			if previous.LeaseID != token.LeaseID || previous.LeaseOwner != worker {
+				return ErrLeaseConflict
+			}
+		} else if row.State != "leased" || !row.LeaseValid || row.LeaseID == nil || *row.LeaseID != token.LeaseID ||
+			row.LeaseOwner == nil || *row.LeaseOwner != worker || row.LeaseGeneration != token.LeaseGeneration ||
+			row.StartedAt == nil || row.LeaseUntil == nil {
 			return ErrLeaseConflict
 		}
 		request := collectors.Request{Provider: row.Provider, Kind: row.Kind, Key: row.CanonicalSourceKey, Scope: collectors.Scope(scope)}
@@ -101,10 +121,7 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 			}
 			return ErrInvalid
 		}
-		if !validObservations(row, validated) {
-			if replay {
-				return ErrLeaseConflict
-			}
+		if !replay && !validObservations(row, validated) {
 			return ErrInvalid
 		}
 		effects, digest, err := submission(request, validated, region)
@@ -112,7 +129,7 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 			return err
 		}
 		if replay {
-			if previous.LeaseID != token.LeaseID || previous.LeaseOwner != worker || !bytes.Equal(previous.Digest, digest[:]) {
+			if !bytes.Equal(previous.Digest, digest[:]) {
 				return ErrLeaseConflict
 			}
 			receipt = receiptModel(previous)
@@ -122,6 +139,27 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 			return nil
 		}
 		workState, reason := terminalOutcome(validated)
+		attempts, retrySeconds := int32(1), int32(0)
+		if feedback != nil {
+			attempts = 0
+			if feedback.Used > 0 {
+				attempts = 1
+			}
+			requeued, err := recordRouteFeedback(ctx, q, row, scope, trustedGroup, validated, *feedback)
+			if err != nil {
+				return err
+			}
+			if requeued {
+				workState, retrySeconds = "pending", int32(max(1, feedback.RetrySeconds))
+				if len(effects) != 0 {
+					if err := q.MarkPriorCollectionPartial(ctx, token.ID); err != nil {
+						return err
+					}
+				}
+			} else if row.PriorPartial && workState == "failed" {
+				workState = "partial"
+			}
+		}
 		if row.Kind == steamCatalogKind {
 			if workState == "completed" {
 				if err := recordCatalogPage(ctx, q, catalogRun, scope, request.Params, validated.Sections[0]); err != nil {
@@ -137,7 +175,8 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 			}
 		}
 		count, err := q.CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{ID: token.ID, LeaseID: token.LeaseID,
-			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, NextState: workState, Reason: reason, Attempts: 1})
+			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, NextState: workState, Reason: reason,
+			Attempts: attempts, RetrySeconds: retrySeconds})
 		if err != nil {
 			return err
 		}
@@ -159,6 +198,55 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 		return Receipt{}, err
 	}
 	return receipt, nil
+}
+
+func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2queries.LockWorkReceiptFenceRow,
+	scope Scope, group string, result collectors.Result, feedback RouteFeedback) (bool, error) {
+	outcome := ""
+	retry := feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded" && transportFailure(result.Code, feedback.FailureStage)
+	if retry {
+		outcome = "transport_failure"
+	} else if feedback.Used > 0 && (result.State == "succeeded" || result.Code == "source_missing") {
+		outcome = "reachable"
+	}
+	if outcome != "" {
+		err := q.RecordSourceRoute(ctx, v2queries.RecordSourceRouteParams{
+			Provider: row.Provider, SourceKey: row.CanonicalSourceKey, Kind: row.Kind, Resolver: scope.Resolver,
+			EgressGroup: group, Outcome: outcome, LatencyMillis: feedback.LatencyMillis,
+		})
+		if err != nil {
+			return false, err
+		}
+	}
+	retry = retry && row.AttemptLimit != nil && (row.Provider == "steam" || scope.EgressRegion == "" && scope.EgressSet == "")
+	if retry {
+		previous, err := q.CountWorkNetworkAttempts(ctx, v2queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
+		if err != nil {
+			return false, err
+		}
+		now, err := q.CollectionClock(ctx)
+		if err != nil {
+			return false, err
+		}
+		retry = previous+1 < int64(*row.AttemptLimit) && row.WindowEnd.After(now.Add(time.Duration(max(1, feedback.RetrySeconds)+3)*time.Second))
+	}
+	err := q.RecordNetworkRouteDiagnostic(ctx, v2queries.RecordNetworkRouteDiagnosticParams{
+		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: result.Code, Reassigned: retry,
+	})
+	return retry, err
+}
+
+func transportFailure(code, stage string) bool {
+	switch code {
+	case "transport_error", "timeout", "proxy_unavailable", "resolver_unavailable", "request_window_closed":
+		return true
+	case "incomplete":
+		return stage == "response_body"
+	case "upstream_unavailable", "robots_unavailable":
+		return stage != ""
+	default:
+		return false
+	}
 }
 
 func terminalOutcome(result collectors.Result) (state string, reason *string) {
@@ -259,7 +347,9 @@ func resultCondition(req collectors.Request, section collectors.Section, region 
 			dimensions[key] = value
 		}
 	}
-	if req.Provider == "web" || req.Scope.EgressRegion != "" && req.Kind != "steam.players" {
+	webObservation := section.Kind == "http" || section.Kind == "tls" || section.Kind == "dns"
+	if req.Provider == "web" && (webObservation || req.Scope.EgressRegion != "" || req.Scope.EgressSet != "") ||
+		req.Provider == "steam" && req.Scope.EgressRegion != "" && req.Kind != "steam.players" {
 		dimensions["egress_region"] = region
 	}
 	data, err := json.Marshal(dimensions, json.Deterministic(true))

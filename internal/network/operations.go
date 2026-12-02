@@ -25,12 +25,24 @@ func (s *Service) Prune(ctx context.Context, retainFor time.Duration) (int, erro
 		return 0, err
 	}
 	groups, err := s.q.PruneNetworkGroups(ctx)
-	return int(grants + groups), err
+	if err != nil {
+		return int(grants), err
+	}
+	routes, err := s.q.PruneSourceRoutes(ctx)
+	return int(grants + groups + routes), err
 }
 
 // EstimateRun measures live eligible slots, remaining policy/account balances,
 // and recent latency in one read snapshot, then projects the requested horizon.
 func (s *Service) EstimateRun(ctx context.Context, class string, regions []string, demand int64, remaining time.Duration) (CapacityEstimate, error) {
+	return s.estimateRun(ctx, class, regions, nil, demand, remaining)
+}
+
+func (s *Service) EstimateRoutedRun(ctx context.Context, class string, groups map[string]bool, demand int64, remaining time.Duration) (CapacityEstimate, error) {
+	return s.estimateRun(ctx, class, nil, groups, demand, remaining)
+}
+
+func (s *Service) estimateRun(ctx context.Context, class string, regions []string, eligible map[string]bool, demand int64, remaining time.Duration) (CapacityEstimate, error) {
 	if !validClass(class) || len(regions) > maxSlots || demand < 0 || remaining < 0 {
 		return CapacityEstimate{}, ErrInvalid
 	}
@@ -68,7 +80,7 @@ func (s *Service) EstimateRun(ctx context.Context, class string, regions []strin
 		candidates := make([]estimatedPath, 0, len(groups))
 		for _, policy := range policies {
 			group := groups[policy.EgressGroup]
-			if policy.Class != class || !policy.Enabled || group.slots == 0 {
+			if policy.Class != class || !policy.Enabled || group.slots == 0 || eligible != nil && !eligible[policy.EgressGroup] {
 				continue
 			}
 			var account v2queries.HarvestV2NetworkAccount

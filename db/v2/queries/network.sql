@@ -16,12 +16,12 @@ UPDATE harvest_v2.network_workers SET boot_id = $2, online_until = $3, advertise
 WHERE id = $1 RETURNING *;
 
 -- name: CreateNetworkNode :one
-INSERT INTO harvest_v2.network_nodes (id, worker_id, profile, path_id, region, egress_group, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
+INSERT INTO harvest_v2.network_nodes (id, worker_id, profile, path_id, region, egress_group, enabled, egress_set)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
 
 -- name: UpdateNetworkNode :one
 UPDATE harvest_v2.network_nodes SET worker_id = $2, profile = $3, path_id = $4, region = $5,
-    egress_group = $6, enabled = $7, revision = revision + 1 WHERE id = $1 AND revision = $8 RETURNING *;
+    egress_group = $6, enabled = $7, egress_set = $9, revision = revision + 1 WHERE id = $1 AND revision = $8 RETURNING *;
 
 -- name: ListNetworkNodes :many
 SELECT * FROM harvest_v2.network_nodes ORDER BY worker_id, egress_group, id;
@@ -124,8 +124,8 @@ WHERE egress_group = $1 AND class = $2 AND settled_at > sqlc.arg(after)::timesta
 
 -- name: CreateNetworkGrant :one
 INSERT INTO harvest_v2.network_grants (id, work_id, lease_id, generation, worker_id, boot_id, node_id, region,
-    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *;
+    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *;
 
 -- name: GetNetworkGrant :one
 SELECT * FROM harvest_v2.network_grants WHERE id = $1;

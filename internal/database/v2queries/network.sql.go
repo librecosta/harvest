@@ -112,8 +112,8 @@ func (q *Queries) CreateNetworkAccount(ctx context.Context, arg CreateNetworkAcc
 
 const createNetworkGrant = `-- name: CreateNetworkGrant :one
 INSERT INTO harvest_v2.network_grants (id, work_id, lease_id, generation, worker_id, boot_id, node_id, region,
-    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis
+    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis, egress_set, failure_stage, result_code, reassigned
 `
 
 type CreateNetworkGrantParams struct {
@@ -134,6 +134,7 @@ type CreateNetworkGrantParams struct {
 	Advertisement []byte
 	ReservedAt    time.Time
 	ExpiresAt     time.Time
+	EgressSet     string
 }
 
 func (q *Queries) CreateNetworkGrant(ctx context.Context, arg CreateNetworkGrantParams) (HarvestV2NetworkGrant, error) {
@@ -155,6 +156,7 @@ func (q *Queries) CreateNetworkGrant(ctx context.Context, arg CreateNetworkGrant
 		arg.Advertisement,
 		arg.ReservedAt,
 		arg.ExpiresAt,
+		arg.EgressSet,
 	)
 	var i HarvestV2NetworkGrant
 	err := row.Scan(
@@ -180,13 +182,17 @@ func (q *Queries) CreateNetworkGrant(ctx context.Context, arg CreateNetworkGrant
 		&i.Unused,
 		&i.RetryAfterSeconds,
 		&i.LatencyMillis,
+		&i.EgressSet,
+		&i.FailureStage,
+		&i.ResultCode,
+		&i.Reassigned,
 	)
 	return i, err
 }
 
 const createNetworkNode = `-- name: CreateNetworkNode :one
-INSERT INTO harvest_v2.network_nodes (id, worker_id, profile, path_id, region, egress_group, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, worker_id, profile, path_id, region, egress_group, enabled, revision
+INSERT INTO harvest_v2.network_nodes (id, worker_id, profile, path_id, region, egress_group, enabled, egress_set)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, worker_id, profile, path_id, region, egress_group, enabled, revision, egress_set
 `
 
 type CreateNetworkNodeParams struct {
@@ -197,6 +203,7 @@ type CreateNetworkNodeParams struct {
 	Region      string
 	EgressGroup string
 	Enabled     bool
+	EgressSet   string
 }
 
 func (q *Queries) CreateNetworkNode(ctx context.Context, arg CreateNetworkNodeParams) (HarvestV2NetworkNode, error) {
@@ -208,6 +215,7 @@ func (q *Queries) CreateNetworkNode(ctx context.Context, arg CreateNetworkNodePa
 		arg.Region,
 		arg.EgressGroup,
 		arg.Enabled,
+		arg.EgressSet,
 	)
 	var i HarvestV2NetworkNode
 	err := row.Scan(
@@ -219,6 +227,7 @@ func (q *Queries) CreateNetworkNode(ctx context.Context, arg CreateNetworkNodePa
 		&i.EgressGroup,
 		&i.Enabled,
 		&i.Revision,
+		&i.EgressSet,
 	)
 	return i, err
 }
@@ -306,7 +315,7 @@ func (q *Queries) CreateNetworkWorker(ctx context.Context, arg CreateNetworkWork
 
 const finishNetworkGrant = `-- name: FinishNetworkGrant :one
 UPDATE harvest_v2.network_grants SET settled_at = clock_timestamp(), used = $2, unused = $3, retry_after_seconds = $4, latency_millis = $5
-WHERE id = $1 AND settled_at IS NULL RETURNING id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis
+WHERE id = $1 AND settled_at IS NULL RETURNING id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis, egress_set, failure_stage, result_code, reassigned
 `
 
 type FinishNetworkGrantParams struct {
@@ -349,12 +358,16 @@ func (q *Queries) FinishNetworkGrant(ctx context.Context, arg FinishNetworkGrant
 		&i.Unused,
 		&i.RetryAfterSeconds,
 		&i.LatencyMillis,
+		&i.EgressSet,
+		&i.FailureStage,
+		&i.ResultCode,
+		&i.Reassigned,
 	)
 	return i, err
 }
 
 const getNetworkGrant = `-- name: GetNetworkGrant :one
-SELECT id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis FROM harvest_v2.network_grants WHERE id = $1
+SELECT id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis, egress_set, failure_stage, result_code, reassigned FROM harvest_v2.network_grants WHERE id = $1
 `
 
 func (q *Queries) GetNetworkGrant(ctx context.Context, id uuid.UUID) (HarvestV2NetworkGrant, error) {
@@ -383,6 +396,10 @@ func (q *Queries) GetNetworkGrant(ctx context.Context, id uuid.UUID) (HarvestV2N
 		&i.Unused,
 		&i.RetryAfterSeconds,
 		&i.LatencyMillis,
+		&i.EgressSet,
+		&i.FailureStage,
+		&i.ResultCode,
+		&i.Reassigned,
 	)
 	return i, err
 }
@@ -532,7 +549,7 @@ func (q *Queries) ListNetworkAccounts(ctx context.Context) ([]HarvestV2NetworkAc
 }
 
 const listNetworkNodes = `-- name: ListNetworkNodes :many
-SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision FROM harvest_v2.network_nodes ORDER BY worker_id, egress_group, id
+SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision, egress_set FROM harvest_v2.network_nodes ORDER BY worker_id, egress_group, id
 `
 
 func (q *Queries) ListNetworkNodes(ctx context.Context) ([]HarvestV2NetworkNode, error) {
@@ -553,6 +570,7 @@ func (q *Queries) ListNetworkNodes(ctx context.Context) ([]HarvestV2NetworkNode,
 			&i.EgressGroup,
 			&i.Enabled,
 			&i.Revision,
+			&i.EgressSet,
 		); err != nil {
 			return nil, err
 		}
@@ -636,7 +654,7 @@ func (q *Queries) ListNetworkWorkers(ctx context.Context) ([]HarvestV2NetworkWor
 }
 
 const listWorkerNetworkNodes = `-- name: ListWorkerNetworkNodes :many
-SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision FROM harvest_v2.network_nodes WHERE worker_id = $1 AND enabled ORDER BY egress_group, id
+SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision, egress_set FROM harvest_v2.network_nodes WHERE worker_id = $1 AND enabled ORDER BY egress_group, id
 `
 
 func (q *Queries) ListWorkerNetworkNodes(ctx context.Context, workerID string) ([]HarvestV2NetworkNode, error) {
@@ -657,6 +675,7 @@ func (q *Queries) ListWorkerNetworkNodes(ctx context.Context, workerID string) (
 			&i.EgressGroup,
 			&i.Enabled,
 			&i.Revision,
+			&i.EgressSet,
 		); err != nil {
 			return nil, err
 		}
@@ -727,7 +746,7 @@ func (q *Queries) LockNetworkAccount(ctx context.Context, id string) (HarvestV2N
 }
 
 const lockNetworkGrant = `-- name: LockNetworkGrant :one
-SELECT id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis FROM harvest_v2.network_grants WHERE id = $1 FOR UPDATE
+SELECT id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis, egress_set, failure_stage, result_code, reassigned FROM harvest_v2.network_grants WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockNetworkGrant(ctx context.Context, id uuid.UUID) (HarvestV2NetworkGrant, error) {
@@ -756,6 +775,10 @@ func (q *Queries) LockNetworkGrant(ctx context.Context, id uuid.UUID) (HarvestV2
 		&i.Unused,
 		&i.RetryAfterSeconds,
 		&i.LatencyMillis,
+		&i.EgressSet,
+		&i.FailureStage,
+		&i.ResultCode,
+		&i.Reassigned,
 	)
 	return i, err
 }
@@ -777,7 +800,7 @@ func (q *Queries) LockNetworkGroup(ctx context.Context, egressGroup string) (Har
 }
 
 const lockNetworkNode = `-- name: LockNetworkNode :one
-SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision FROM harvest_v2.network_nodes WHERE id = $1 FOR SHARE
+SELECT id, worker_id, profile, path_id, region, egress_group, enabled, revision, egress_set FROM harvest_v2.network_nodes WHERE id = $1 FOR SHARE
 `
 
 func (q *Queries) LockNetworkNode(ctx context.Context, id uuid.UUID) (HarvestV2NetworkNode, error) {
@@ -792,6 +815,7 @@ func (q *Queries) LockNetworkNode(ctx context.Context, id uuid.UUID) (HarvestV2N
 		&i.EgressGroup,
 		&i.Enabled,
 		&i.Revision,
+		&i.EgressSet,
 	)
 	return i, err
 }
@@ -1052,7 +1076,7 @@ func (q *Queries) UpdateNetworkAccount(ctx context.Context, arg UpdateNetworkAcc
 
 const updateNetworkNode = `-- name: UpdateNetworkNode :one
 UPDATE harvest_v2.network_nodes SET worker_id = $2, profile = $3, path_id = $4, region = $5,
-    egress_group = $6, enabled = $7, revision = revision + 1 WHERE id = $1 AND revision = $8 RETURNING id, worker_id, profile, path_id, region, egress_group, enabled, revision
+    egress_group = $6, enabled = $7, egress_set = $9, revision = revision + 1 WHERE id = $1 AND revision = $8 RETURNING id, worker_id, profile, path_id, region, egress_group, enabled, revision, egress_set
 `
 
 type UpdateNetworkNodeParams struct {
@@ -1064,6 +1088,7 @@ type UpdateNetworkNodeParams struct {
 	EgressGroup string
 	Enabled     bool
 	Revision    int64
+	EgressSet   string
 }
 
 func (q *Queries) UpdateNetworkNode(ctx context.Context, arg UpdateNetworkNodeParams) (HarvestV2NetworkNode, error) {
@@ -1076,6 +1101,7 @@ func (q *Queries) UpdateNetworkNode(ctx context.Context, arg UpdateNetworkNodePa
 		arg.EgressGroup,
 		arg.Enabled,
 		arg.Revision,
+		arg.EgressSet,
 	)
 	var i HarvestV2NetworkNode
 	err := row.Scan(
@@ -1087,6 +1113,7 @@ func (q *Queries) UpdateNetworkNode(ctx context.Context, arg UpdateNetworkNodePa
 		&i.EgressGroup,
 		&i.Enabled,
 		&i.Revision,
+		&i.EgressSet,
 	)
 	return i, err
 }

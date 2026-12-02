@@ -50,15 +50,24 @@ SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
 FROM harvest_v2.run_items WHERE run_id = $1;
 
 -- name: CollectionRunReasons :many
-SELECT state, coalesce(reason, '')::text AS reason, count(*) AS count
-FROM harvest_v2.run_items WHERE run_id = $1
-GROUP BY state, reason ORDER BY state, reason;
+WITH configured AS MATERIALIZED (
+    SELECT DISTINCT n.region,n.egress_set FROM harvest_v2.network_nodes n
+    JOIN harvest_v2.network_workers w ON w.id=n.worker_id
+    JOIN harvest_v2.network_policies p ON p.egress_group=n.egress_group
+    WHERE n.enabled AND w.enabled AND p.enabled AND p.class=sqlc.arg(request_class)
+), statuses AS (
+    SELECT i.state, CASE WHEN i.state='pending' AND NOT EXISTS (
+        SELECT 1 FROM configured c WHERE harvest_v2.route_scope_matches(r.provider,i.scope,c.region,c.egress_set)
+    ) THEN 'no_eligible_egress' ELSE coalesce(i.reason,'') END AS reason
+    FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id=i.run_id WHERE i.run_id=sqlc.arg(run_id)
+)
+SELECT state,reason::text,count(*) AS count FROM statuses GROUP BY state,reason ORDER BY state,reason;
 
 -- name: CollectionRunRequests :one
 SELECT count(*) AS grants, coalesce(sum(g.used), 0)::bigint AS used,
     coalesce(sum(g.unused), 0)::bigint AS unused,
     count(*) FILTER (WHERE g.settled_at IS NULL) AS unsettled
-FROM harvest_v2.run_items i JOIN harvest_v2.network_grants g ON g.work_id = i.id
+FROM harvest_v2.run_items i JOIN harvest_v2.network_grants g ON g.work_id = coalesce(i.shared_work_id,i.id)
 WHERE i.run_id = $1;
 
 -- name: PreparingCollectionRuns :many
@@ -144,7 +153,19 @@ WHERE r.state = 'running' AND r.window_end > clock_timestamp()
     AND EXISTS (
     SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
-        AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
+        AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN
+            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
+            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,sqlc.arg(route_region)::text,sqlc.arg(route_set)::text) END)
+        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at)
+        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR sqlc.arg(route_group)::text='' OR NOT EXISTS (
+            SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
+            WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
+              AND o.state='leased' AND o.lease_until>clock_timestamp() AND g.settled_at IS NULL AND g.expires_at>clock_timestamp()
+              AND (i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
+                OR g.egress_group=sqlc.arg(route_group)::text AND g.region=sqlc.arg(route_region)::text)
+        ))
+        AND (i.attempt_limit IS NULL OR (SELECT count(*) FROM harvest_v2.network_grants g WHERE g.work_id=i.id
+             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=clock_timestamp())) < i.attempt_limit)
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)))
 ORDER BY coalesce((
@@ -161,10 +182,25 @@ WITH candidates AS (
     WHERE i.run_id = sqlc.arg(run_id)::uuid AND r.state = 'running' AND r.window_end > clock_timestamp()
         AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
-        AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
+        AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN
+            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
+            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,sqlc.arg(route_region)::text,sqlc.arg(route_set)::text) END)
+        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at)
+        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR sqlc.arg(route_group)::text='' OR NOT EXISTS (
+            SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
+            WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
+              AND o.state='leased' AND o.lease_until>clock_timestamp() AND g.settled_at IS NULL AND g.expires_at>clock_timestamp()
+              AND (i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
+                OR g.egress_group=sqlc.arg(route_group)::text AND g.region=sqlc.arg(route_region)::text)
+        ))
+        AND (i.attempt_limit IS NULL OR (SELECT count(*) FROM harvest_v2.network_grants g WHERE g.work_id=i.id
+             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=clock_timestamp())) < i.attempt_limit)
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
-    ORDER BY (i.requested_at IS NULL AND i.available_at > clock_timestamp() - interval '2 minutes'), i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT sqlc.arg(take)::integer FOR UPDATE OF i SKIP LOCKED
+    ORDER BY (i.requested_at IS NULL AND i.available_at > clock_timestamp() - interval '2 minutes'),
+        harvest_v2.source_route_rank(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text),
+        (r.kind='web.http' AND i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL),
+        i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT sqlc.arg(take)::integer FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = sqlc.arg(lease_id)::uuid, lease_owner = sqlc.arg(lease_owner)::text,
     lease_generation = i.lease_generation + 1,

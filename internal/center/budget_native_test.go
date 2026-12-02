@@ -124,7 +124,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		_, err := a.network.SaveWorker(ctx, network.WorkerSpec{ID: worker.name, MaxSlots: 1, Enabled: true}, 0)
 		must(err)
 		_, err = a.network.SaveNode(ctx, network.NodeSpec{Worker: worker.name, Profile: "direct-cn", PathID: egress.Direct,
-			Region: "CN", EgressGroup: worker.group, Enabled: true}, 0)
+			Region: "US", EgressSet: "INTL", EgressGroup: worker.group, Enabled: true}, 0)
 		must(err)
 		_, err = a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.group, Class: collectors.SteamWebAPI,
 			WindowSeconds: 3600, Requests: 10, Burst: 1, Concurrency: 1, TimeoutSeconds: 5, MaxAttempts: 1,
@@ -133,7 +133,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		var heartbeat protocol.HeartbeatResponse
 		post(worker, protocol.HeartbeatPath, protocol.HeartbeatRequest{Version: protocol.Version, BootID: worker.boot,
 			Paths: []egress.Advertisement{{Profile: "direct-cn", ID: egress.Direct, Mode: egress.Direct, Kind: egress.Direct,
-				Region: "cn", State: "healthy", Capacity: 1}}}, &heartbeat)
+				Region: "us", State: "healthy", Capacity: 1}}}, &heartbeat)
 		if heartbeat.AuthorizedUntil.IsZero() {
 			t.Fatalf("Worker %s was not authorized", worker.name)
 		}
@@ -153,7 +153,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	result, err := collectors.Collect(ctx, collectors.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey,
 		Scope: collectors.Scope(work.Scope), Params: work.Params}, playersFixture{})
 	must(err)
-	result.EgressRegion = "cn"
+	result.EgressRegion = "us"
 	var submitted protocol.ResultsResponse
 	post(first, protocol.ResultsPath, protocol.ResultsRequest{Version: protocol.Version, BootID: first.boot, Results: []protocol.Submission{{
 		Lease: work.LeaseToken, AllowanceID: assignment.AllowanceID, Result: result, Requests: 1, LatencyMillis: 5,

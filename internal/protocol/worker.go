@@ -83,6 +83,7 @@ type Submission struct {
 	Requests          int                   `json:"requests"`
 	RetryAfterSeconds int                   `json:"retry_after_seconds"`
 	LatencyMillis     int64                 `json:"latency_millis"`
+	FailureStage      string                `json:"failure_stage,omitempty"`
 	Deferred          bool                  `json:"deferred"`
 }
 

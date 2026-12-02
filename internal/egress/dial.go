@@ -26,6 +26,8 @@ var (
 
 type lookupIP func(context.Context, string, string) ([]netip.Addr, error)
 
+type dialDeadlineKey struct{}
+
 func checkedAddress(ctx context.Context, lookup lookupIP, address string, fixture bool) (string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -57,9 +59,7 @@ type FixtureNetwork struct {
 }
 
 func connect(ctx context.Context, destination string, endpoint *url.URL, fixture bool, options *FixtureNetwork) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 20 * time.Second}
+	dialer := &net.Dialer{KeepAlive: 20 * time.Second}
 	lookup, dialDirect := net.DefaultResolver.LookupNetIP, dialer.DialContext
 	var roots *x509.CertPool
 	if options != nil {
@@ -203,6 +203,15 @@ func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *Fi
 	transport := &http.Transport{
 		Protocols: protocols,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+			if deadline, ok := ctx.Value(dialDeadlineKey{}).(time.Time); contextTimeout && ok {
+				// http.Transport detaches a dial from the request cancellation
+				// but preserves its values. Reapply the Work's request deadline.
+				dialCtx, cancel := context.WithDeadline(ctx, deadline)
+				defer cancel()
+				return connect(dialCtx, address, endpoint, fixture, network)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
 			return connect(ctx, address, endpoint, fixture, network)
 		},
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},

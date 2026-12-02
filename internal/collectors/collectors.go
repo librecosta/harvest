@@ -34,6 +34,7 @@ type Scope struct {
 	Language     string `json:"language,omitempty"`
 	Market       string `json:"market,omitempty"`
 	EgressRegion string `json:"egress_region,omitempty"`
+	EgressSet    string `json:"egress_set,omitempty"`
 	Resolver     string `json:"resolver,omitempty"`
 }
 

@@ -17,10 +17,11 @@ import (
 )
 
 type usageTotals struct {
-	mu       sync.Mutex
-	requests int
-	cooldown time.Duration
-	latency  time.Duration
+	mu           sync.Mutex
+	requests     int
+	cooldown     time.Duration
+	latency      time.Duration
+	failureStage string
 }
 
 func (u *usageTotals) available(limit int) bool {
@@ -43,6 +44,9 @@ func (u *usageTotals) complete(policy protocol.Policy, usage collectors.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.latency += usage.Latency
+	if usage.FailureStage != "" {
+		u.failureStage = usage.FailureStage
+	}
 	u.cooldown = max(u.cooldown, usageCooldown(policy, usage))
 }
 
@@ -62,7 +66,7 @@ func (u *usageTotals) submission(a protocol.Assignment, result collectors.Result
 		result = collectors.Result{}
 	}
 	return protocol.Submission{Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID,
-		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, Deferred: deferred}
+		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, FailureStage: u.failureStage, Deferred: deferred}
 }
 
 func (r *runtime) collect(ctx context.Context, req collectors.Request, a protocol.Assignment) (protocol.Submission, bool) {
@@ -104,26 +108,14 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 			}, nil
 		},
 	}
-	var result collectors.Result
-	for attempt := 0; attempt < a.Policy.MaxAttempts; attempt++ {
-		if ctx.Err() != nil || !r.ready() {
-			break
-		}
-		var err error
-		result, err = r.execute(ctx, req, options)
-		if err != nil {
-			result = collectors.Result{State: "failed", Code: "collector_invalid_result", EgressRegion: sample[p].Region}
-			break
-		}
-		if result.State != "failed" || !retryableResult(result.Code) || collectors.MaxRequests(req) != 1 ||
-			!usage.available(a.Requests) || attempt+1 >= a.Policy.MaxAttempts {
-			break
-		}
-		if !sleepContext(ctx, time.Duration(a.Policy.RetrySeconds)*time.Second) {
-			break
-		}
+	if ctx.Err() != nil || !r.ready() {
+		return usage.submission(a, collectors.Result{}), ctx.Err() == nil
 	}
-	result = closeGrantResult(a.ValidUntil, req.Kind, result)
+	result, err := r.execute(ctx, req, options)
+	if err != nil {
+		result = collectors.Result{State: "failed", Code: "collector_invalid_result", EgressRegion: sample[p].Region}
+	}
+	result = closeGrantResult(a.ValidUntil, req, result)
 	submitted := usage.submission(a, result)
 	// A grant can end before the Work lease. Send the real observations
 	// produced before that request cutoff; the Center still fences the write.
@@ -131,27 +123,24 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 	return submitted, validCompletion
 }
 
-func closeGrantResult(cutoff time.Time, kind string, result collectors.Result) collectors.Result {
+func closeGrantResult(cutoff time.Time, request collectors.Request, result collectors.Result) collectors.Result {
 	if !slices.ContainsFunc(result.Sections, func(section collectors.Section) bool { return !section.ObservedAt.Before(cutoff) }) {
 		return result
 	}
 
-	// A provider can produce cancellation diagnostics after its grant expires.
-	// Settle the real requests without accepting late provider evidence.
-	if result.State == "failed" && kind != "web.assets" {
-		result.Sections = nil
-		return result
+	// Keep evidence collected inside the grant even when a later section
+	// missed its deadline. The receiving Center validates the same fields.
+	result.Sections = slices.DeleteFunc(slices.Clone(result.Sections), func(section collectors.Section) bool {
+		return !section.ObservedAt.Before(cutoff)
+	})
+	if kept, err := collectors.Normalize(request, result); err == nil {
+		return kept
+	}
+	result.State, result.Code = "partial", "request_window_closed"
+	if kept, err := collectors.Normalize(request, result); err == nil {
+		return kept
 	}
 	return collectors.Result{State: "failed", Code: "request_window_closed", EgressRegion: result.EgressRegion}
-}
-
-func retryableResult(code string) bool {
-	switch code {
-	case "transport_error", "timeout", "upstream_unavailable", "proxy_unavailable", "resolver_unavailable":
-		return true
-	default:
-		return false
-	}
 }
 
 func (r *runtime) submit(ctx context.Context, a protocol.Assignment, submission protocol.Submission) {

@@ -83,7 +83,7 @@ func TestNativeV2SteamCatalog(t *testing.T) {
 		{0, firstID, true, "  First   Game  "},
 		{firstID, secondID, false, "Second Game"},
 	} {
-		work, err := service.ClaimReserved(ctx, worker, "CN", []string{"steam.catalog"}, 10*time.Second, nil)
+		work, err := service.ClaimReserved(ctx, worker, collection.ClaimRoute{Region: "US", Set: "INTL"}, []string{"steam.catalog"}, 10*time.Second, nil)
 		if err != nil || len(work) != 1 || work[0].RunID != run.ID || work[0].CanonicalSourceKey != "public" {
 			t.Fatalf("Catalog claim: %+v (%v)", work, err)
 		}
@@ -105,12 +105,12 @@ func TestNativeV2SteamCatalog(t *testing.T) {
 		if err != nil || calls != 1 || result.State != "succeeded" {
 			t.Fatalf("Catalog provider fixture: %+v, requests %d (%v)", result, calls, err)
 		}
-		result.EgressRegion = "cn"
-		receipt, err := service.Submit(ctx, worker, "CN", item.LeaseToken, result)
+		result.EgressRegion = "us"
+		receipt, err := service.Submit(ctx, worker, "US", item.LeaseToken, result)
 		if err != nil || receipt.WorkState != "completed" {
 			t.Fatalf("Catalog submit: %+v (%v)", receipt, err)
 		}
-		if replay, err := service.Submit(ctx, worker, "CN", item.LeaseToken, result); err != nil || replay != receipt {
+		if replay, err := service.Submit(ctx, worker, "US", item.LeaseToken, result); err != nil || replay != receipt {
 			t.Fatalf("Catalog replay: %+v (%v)", replay, err)
 		}
 	}

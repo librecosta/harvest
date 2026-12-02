@@ -121,9 +121,10 @@ func (a *api) claim(c fiber.Ctx) error {
 		var reservation network.Grant
 		var selected uuid.UUID
 		var assetPage jsontext.Value
-		work, err := a.collection.ClaimReserved(ctx, name, route.node.Region, route.kinds, workLease, func(tx pgx.Tx, work collection.Work) error {
+		claimRoute := collection.ClaimRoute{Region: route.node.Region, Set: route.node.EgressSet, Group: route.node.EgressGroup, Class: route.policy.Class}
+		work, err := a.collection.ClaimReserved(ctx, name, claimRoute, route.kinds, workLease, func(tx pgx.Tx, work collection.Work) error {
 			selected = work.ID
-			reused, err := a.collection.ReuseTLS(ctx, tx, name, route.node.Region, route.node.EgressGroup, work)
+			reused, err := a.collection.ReuseNetworkEvidence(ctx, tx, name, route.node.Region, route.node.EgressGroup, work)
 			if err != nil || reused {
 				return err
 			}
@@ -139,11 +140,9 @@ func (a *api) claim(c fiber.Ctx) error {
 			if base < 1 {
 				return network.ErrUnavailable
 			}
-			requests := max(base, min(base*int(route.policy.MaxAttempts), int(route.policy.Requests)))
-
 			reservation, err = a.network.Reserve(ctx, tx, network.ReserveInput{
 				ID: uuid.NewV7(), Worker: name, Boot: input.BootID, NodeID: route.node.ID,
-				Class: route.policy.Class, Requests: requests, Slots: 1, ExpiresAt: work.LeaseUntil,
+				Class: route.policy.Class, Requests: base, Slots: 1, ExpiresAt: work.LeaseUntil,
 				WorkID: work.ID, LeaseID: work.LeaseID, Generation: work.LeaseGeneration,
 			})
 			return err
@@ -219,6 +218,15 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 		submitted.Deferred && (submitted.Requests != 0 || submitted.Result.State != "" || len(submitted.Result.Sections) != 0) {
 		return network.ErrInvalid
 	}
+	switch submitted.FailureStage {
+	case "":
+	case "dns", "connection", "proxy_connect", "tls_handshake", "request_write", "response_headers", "response_body", "request_deadline":
+		if submitted.Requests == 0 {
+			return network.ErrInvalid
+		}
+	default:
+		return network.ErrInvalid
+	}
 	var grant network.Grant
 	err := pgx.BeginTxFunc(ctx, a.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -258,7 +266,10 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 	if !strings.EqualFold(grant.Region, submitted.Result.EgressRegion) || !observedWithinGrant(submitted.Result, grant) {
 		return network.ErrInvalid
 	}
-	_, err = a.collection.SubmitReserved(ctx, name, grant.Region, grant.EgressGroup, lease, submitted.Result, settle)
+	_, err = a.collection.SubmitRouted(ctx, name, grant.Region, grant.EgressGroup, lease, submitted.Result, collection.RouteFeedback{
+		GrantID: grant.ID, Used: submitted.Requests, RetryAfter: submitted.RetryAfterSeconds, RetrySeconds: grant.Policy.RetrySeconds,
+		LatencyMillis: submitted.LatencyMillis, FailureStage: submitted.FailureStage,
+	}, settle)
 	return err
 }
 

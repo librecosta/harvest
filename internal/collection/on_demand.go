@@ -27,6 +27,7 @@ type RequestSpec struct {
 	SourceKeys []string `json:"source_keys"`
 	Kinds      []string `json:"kinds"`
 	Refresh    bool     `json:"refresh,omitempty"`
+	WebContent bool     `json:"web_content,omitempty"`
 }
 
 type CollectionRequest struct {
@@ -39,15 +40,21 @@ type CollectionRequest struct {
 }
 
 type RequestWork struct {
-	RunID     uuid.UUID  `json:"run_id"`
-	Kind      string     `json:"kind"`
-	SourceKey string     `json:"source_key"`
-	Scope     Scope      `json:"scope"`
-	State     string     `json:"state"`
-	Reason    string     `json:"reason,omitempty"`
-	Reused    bool       `json:"reused"`
-	StartedAt *time.Time `json:"started_at,omitempty"`
-	EndedAt   *time.Time `json:"finished_at,omitempty"`
+	RunID        uuid.UUID  `json:"run_id"`
+	Kind         string     `json:"kind"`
+	SourceKey    string     `json:"source_key"`
+	Scope        Scope      `json:"scope"`
+	State        string     `json:"state"`
+	Reason       string     `json:"reason,omitempty"`
+	Reused       bool       `json:"reused"`
+	Worker       string     `json:"worker,omitempty"`
+	EgressGroup  string     `json:"egress_group,omitempty"`
+	ActualRegion string     `json:"actual_region,omitempty"`
+	ActualSet    string     `json:"actual_set,omitempty"`
+	FailureStage string     `json:"failure_stage,omitempty"`
+	Redispatched bool       `json:"redispatched,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	EndedAt      *time.Time `json:"finished_at,omitempty"`
 }
 
 type PrefillResult struct {
@@ -112,7 +119,7 @@ func kindSources(kind string, keys []string) []string {
 
 func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 	if input.Execution != "manual" && input.Execution != "prefill" ||
-		len(input.SourceKeys) == 0 || len(input.SourceKeys) > maxRequestSources {
+		len(input.SourceKeys) == 0 || len(input.SourceKeys) > maxRequestSources || input.WebContent && provider != "web" {
 		return nil, nil, ErrInvalid
 	}
 	kinds := slices.Clone(input.Kinds)
@@ -160,10 +167,13 @@ func defaultScopes(kind string) []Scope {
 	}
 }
 
-func requestScopes(ctx context.Context, q *v2queries.Queries, provider, kind, execution string) ([]Scope, error) {
+func requestScopes(ctx context.Context, q *v2queries.Queries, provider, kind string, input RequestSpec) ([]Scope, error) {
+	if provider == "web" && kind == "web.http" && (input.Execution == "prefill" || input.WebContent) {
+		return []Scope{{}}, nil
+	}
 	data, err := q.CollectionPlanScopes(ctx, v2queries.CollectionPlanScopesParams{Provider: provider, Kind: kind})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return defaultScopes(kind), nil
+		return normalizedRequestScopes(kind, defaultScopes(kind))
 	}
 	if err != nil {
 		return nil, err
@@ -172,8 +182,8 @@ func requestScopes(ctx context.Context, q *v2queries.Queries, provider, kind, ex
 	if err := json.Unmarshal(data, &scopes); err != nil {
 		return nil, err
 	}
-	if execution != "prefill" || kind != "steam.details" {
-		return scopes, nil
+	if input.Execution != "prefill" || kind != "steam.details" {
+		return normalizedRequestScopes(kind, scopes)
 	}
 	// Reuse the same conditions as the periodic plan where possible. Keep one
 	// request for each editorial language, even when the plan omits a language.
@@ -189,7 +199,18 @@ func requestScopes(ctx context.Context, q *v2queries.Queries, provider, kind, ex
 			prefill[i] = scopes[at]
 		}
 	}
-	return prefill, nil
+	return normalizedRequestScopes(kind, prefill)
+}
+
+func normalizedRequestScopes(kind string, scopes []Scope) ([]Scope, error) {
+	for i := range scopes {
+		scope, err := scopes[i].normalized(kind)
+		if err != nil {
+			return nil, err
+		}
+		scopes[i] = scope
+	}
+	return scopes, nil
 }
 
 func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provider string, input RequestSpec) (CollectionRequest, error) {
@@ -255,7 +276,7 @@ func createRequestRun(ctx context.Context, q *v2queries.Queries, owner uuid.UUID
 	if err := q.LockCollectionWorkIdentity(ctx, kind); err != nil {
 		return err
 	}
-	scopes, err := requestScopes(ctx, q, provider, kind, input.Execution)
+	scopes, err := requestScopes(ctx, q, provider, kind, input)
 	if err != nil {
 		return err
 	}
@@ -329,24 +350,41 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 		return CollectionRequest{}, err
 	}
 	out := CollectionRequest{ID: id, Provider: provider, Execution: req.Execution, ExpiresAt: req.ExpiresAt, Items: make([]RequestWork, 0, len(items))}
-	routes := make(map[v2queries.CollectionRouteAvailableParams]bool)
+	routes := make(map[v2queries.CollectionRouteAvailableParams]string)
 	for _, item := range items {
 		work := RequestWork{RunID: item.RunID, SourceKey: item.CanonicalSourceKey, Kind: item.Kind, State: item.State,
-			Reason: item.Reason, Reused: item.Reused, StartedAt: item.StartedAt, EndedAt: item.FinishedAt}
+			Reason: item.Reason, Reused: item.Reused, StartedAt: item.StartedAt, EndedAt: item.FinishedAt,
+			Worker: item.Worker, EgressGroup: item.EgressGroup, ActualRegion: item.ActualRegion, ActualSet: item.ActualSet,
+			FailureStage: item.FailureStage, Redispatched: item.Redispatched}
 		if err := json.Unmarshal(item.Scope, &work.Scope); err != nil {
 			return CollectionRequest{}, err
 		}
+		if provider == "steam" && work.State == "pending" {
+			work.Scope.EgressRegion, work.Scope.EgressSet = "", "INTL"
+		}
 		if work.State == "pending" {
-			check := v2queries.CollectionRouteAvailableParams{RequestClass: collectors.Class(work.Kind), Region: work.Scope.EgressRegion}
-			available, known := routes[check]
+			check := v2queries.CollectionRouteAvailableParams{RequestClass: collectors.Class(work.Kind), Region: work.Scope.EgressRegion, EgressSet: work.Scope.EgressSet}
+			wait, known := routes[check]
 			if !known {
-				available, err = s.q.CollectionRouteAvailable(ctx, check)
+				available, err := s.q.CollectionRouteAvailable(ctx, check)
 				if err != nil {
 					return CollectionRequest{}, err
 				}
-				routes[check] = available
+				if !available {
+					wait = "waiting_budget_or_node"
+					configured, err := s.q.CollectionRouteConfigured(ctx, v2queries.CollectionRouteConfiguredParams(check))
+					if err != nil {
+						return CollectionRequest{}, err
+					}
+					if !configured {
+						wait = "no_eligible_egress"
+					}
+				}
+				routes[check] = wait
 			}
-			if !available || work.Reason == "waiting_budget_or_node" {
+			if wait != "" {
+				work.State, work.Reason = "waiting_budget_or_node", wait
+			} else if work.Reason == "waiting_budget_or_node" {
 				work.State = "waiting_budget_or_node"
 			}
 		}

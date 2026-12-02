@@ -17,7 +17,7 @@ func TestCatalogPlanUsesOneIndependentScope(t *testing.T) {
 		Scopes:   []Scope{{EgressRegion: "cn"}},
 	}
 	plan, _, err := spec.validate()
-	if err != nil || plan.Scopes[0].EgressRegion != "CN" {
+	if err != nil || plan.Scopes[0].EgressRegion != "" || plan.Scopes[0].EgressSet != "INTL" {
 		t.Fatalf("independent Catalog scope rejected: %v", err)
 	}
 	spec.Scopes = append(spec.Scopes, Scope{EgressRegion: "intl"})

@@ -225,9 +225,13 @@ func TestWorkerProcessHelper(t *testing.T) {
 	if os.Getenv(fixtureName) != "1" {
 		return
 	}
+	region := os.Getenv(fixtureName + "_REGION")
+	if region == "" {
+		region = "cn"
+	}
 	cfg := config.V2Worker{Name: os.Getenv(fixtureName + "_NAME"), Concurrency: 1,
 		Center: config.V2WorkerCenter{URL: os.Getenv(fixtureName + "_URL"), Token: os.Getenv(fixtureName + "_TOKEN")},
-		Egress: egress.Config{Profiles: []egress.ProfileConfig{{Name: "direct-cn", Mode: egress.Direct, DirectRegion: "cn"}}}}
+		Egress: egress.Config{Profiles: []egress.ProfileConfig{{Name: "direct-cn", Mode: egress.Direct, DirectRegion: region}}}}
 	pool := egress.NewPool(cfg.Egress)
 	defer pool.Close()
 	ctx, cancel := context.WithCancel(t.Context())

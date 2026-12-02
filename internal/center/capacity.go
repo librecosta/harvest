@@ -7,6 +7,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/librecosta/harvest/internal/collectors"
+	"github.com/librecosta/harvest/internal/database/v2queries"
 )
 
 type runCapacityResponse struct {
@@ -32,16 +33,54 @@ func (a *api) runCapacity(c fiber.Ctx) error {
 		return reply(c, 0, nil, err)
 	}
 	remaining := max(0, run.WorkCount-run.CompletedCount-run.PartialCount-run.FailedCount-run.CancelledCount-run.ExpiredCount)
-	regions := make([]string, 0, len(run.Scopes))
-	for _, scope := range run.Scopes {
-		if scope.EgressRegion == "" {
-			regions = nil
-			break
-		}
-		regions = append(regions, scope.EgressRegion)
+	class := collectors.Class(run.Kind)
+	perWork := int64(collectors.MaxRequestsForKind(run.Kind))
+	demand := remaining * perWork
+	window := max(0, time.Until(run.WindowEnd))
+	if demand == 0 {
+		var zero int64
+		return reply(c, 200, runCapacityResponse{RequestClass: class, Remaining: window.Nanoseconds(),
+			ProjectedTime: &zero, NominalTime: &zero, LimitingFactors: []string{}}, nil)
 	}
-	demand := remaining * int64(collectors.MaxRequestsForKind(run.Kind))
-	budget, err := a.network.EstimateRun(c.Context(), collectors.Class(run.Kind), regions, demand, max(0, time.Until(run.WindowEnd)))
+	routes, err := v2queries.New(a.pool).RunCapacityRoutes(c.Context(), v2queries.RunCapacityRoutesParams{RunID: id, RequestClass: class})
+	if err != nil {
+		return reply(c, 0, nil, err)
+	}
+	groups := make(map[string]bool)
+	for _, route := range routes {
+		for _, group := range route.Groups {
+			groups[group] = true
+		}
+	}
+	budget, err := a.network.EstimateRoutedRun(c.Context(), class, groups, demand, window)
+	if err != nil {
+		return reply(c, 0, nil, err)
+	}
+	var constrained, unknown int64
+	for _, route := range routes {
+		unknown += route.UnknownCount
+		switch len(route.Groups) {
+		case 0:
+			constrained += route.WorkCount * perWork
+		case 1:
+			// Bound each exclusive population separately. The aggregate forecast
+			// still accounts for shared Worker slots and account budgets once.
+			group, err := a.network.EstimateRoutedRun(c.Context(), class, map[string]bool{route.Groups[0]: true}, route.WorkCount*perWork, window)
+			if err != nil {
+				return reply(c, 0, nil, err)
+			}
+			constrained += max(0, route.WorkCount*perWork-group.WindowCapacity)
+		}
+	}
+	if unknown > 0 {
+		budget.LimitingFactors = append(budget.LimitingFactors, "source_route_unknown")
+	}
+	if constrained > 0 {
+		budget.WindowCapacity = min(budget.WindowCapacity, max(0, demand-constrained))
+		budget.Deficit = max(budget.Deficit, demand+budget.RetryReserve-budget.WindowCapacity)
+		budget.ProjectedTime = nil
+		budget.LimitingFactors = append(budget.LimitingFactors, "source_route_constraint")
+	}
 	return reply(c, 200, runCapacityResponse{
 		RequestClass: budget.RequestClass, Demand: budget.Demand, RetryReserve: budget.RetryReserve,
 		Remaining: budget.Remaining.Nanoseconds(), WindowCapacity: budget.WindowCapacity, Deficit: budget.Deficit,

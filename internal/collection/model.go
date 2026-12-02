@@ -20,17 +20,30 @@ type Scope struct {
 	Language     string `json:"language,omitempty"`
 	Market       string `json:"market,omitempty"`
 	EgressRegion string `json:"egress_region,omitempty"`
+	EgressSet    string `json:"egress_set,omitempty"`
 	Resolver     string `json:"resolver,omitempty"`
 }
 
 func (s Scope) key() string {
-	return strings.Join([]string{s.Language, s.Market, s.EgressRegion, s.Resolver}, "/")
+	key := strings.Join([]string{s.Language, s.Market, s.EgressRegion, s.Resolver}, "/")
+	if s.EgressSet != "" {
+		key += "/" + s.EgressSet
+	}
+	return key
 }
 
 func (s Scope) normalized(kind string) (Scope, error) {
 	s.Language = strings.ToLower(s.Language)
 	s.Market = strings.ToUpper(s.Market)
 	s.EgressRegion = strings.ToUpper(s.EgressRegion)
+	s.EgressSet = strings.ToUpper(s.EgressSet)
+	if strings.HasPrefix(kind, "steam.") {
+		s.EgressRegion, s.EgressSet = "", "INTL"
+	}
+	if s.EgressSet != "" && s.EgressSet != "CN" && s.EgressSet != "INTL" ||
+		s.EgressSet != "" && s.EgressRegion != "" || s.EgressRegion == "INTL" || s.EgressRegion == "AUTO" {
+		return Scope{}, errors.New("invalid egress scope")
+	}
 	if s.EgressRegion != "" && !validRegion(s.EgressRegion) {
 		return Scope{}, errors.New("invalid egress region")
 	}

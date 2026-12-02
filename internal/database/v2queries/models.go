@@ -110,6 +110,10 @@ type HarvestV2NetworkGrant struct {
 	Unused            *int32
 	RetryAfterSeconds *int32
 	LatencyMillis     *int64
+	EgressSet         string
+	FailureStage      string
+	ResultCode        string
+	Reassigned        bool
 }
 
 type HarvestV2NetworkGroupLease struct {
@@ -128,6 +132,7 @@ type HarvestV2NetworkNode struct {
 	EgressGroup string
 	Enabled     bool
 	Revision    int64
+	EgressSet   string
 }
 
 type HarvestV2NetworkPolicy struct {
@@ -145,6 +150,16 @@ type HarvestV2NetworkPolicy struct {
 	Enabled         bool
 	Revision        int64
 	CooldownUntil   *time.Time
+}
+
+type HarvestV2NetworkReadyRoute struct {
+	EgressGroup string
+	EgressSet   string
+	Region      string
+	WorkerID    string
+	NodeID      uuid.UUID
+	Class       string
+	Health      int32
 }
 
 type HarvestV2NetworkWorker struct {
@@ -229,6 +244,8 @@ type HarvestV2RunItem struct {
 	Params             []byte
 	SharedWorkID       *uuid.UUID
 	RequestedAt        *time.Time
+	AttemptLimit       *int32
+	PriorPartial       bool
 }
 
 type HarvestV2RunSource struct {
@@ -240,6 +257,20 @@ type HarvestV2RunSource struct {
 type HarvestV2SourceMember struct {
 	ProductSourceID    uuid.UUID
 	CanonicalSourceKey string
+}
+
+type HarvestV2SourceRoute struct {
+	Provider         string
+	SourceKey        string
+	Kind             string
+	Resolver         string
+	EgressGroup      string
+	Outcome          string
+	LastSeenAt       time.Time
+	LastSuccessAt    *time.Time
+	Failures         int32
+	LatencyMillis    int64
+	UnavailableUntil *time.Time
 }
 
 type HarvestV2SteamCatalogEntry struct {

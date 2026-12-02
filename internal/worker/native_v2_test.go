@@ -71,7 +71,7 @@ func TestNativeV2CenterAndTwoWorkers(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := networks.SaveNode(ctx, network.NodeSpec{Worker: worker.Name, Profile: "direct-cn", PathID: egress.Direct,
-			Region: "CN", EgressGroup: worker.Name, Enabled: true}, 0); err != nil {
+			Region: "US", EgressSet: "INTL", EgressGroup: worker.Name, Enabled: true}, 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := networks.SavePolicy(ctx, network.PolicySpec{EgressGroup: worker.Name, Class: collectors.SteamWebAPI,
@@ -161,7 +161,7 @@ func TestNativeV2CenterAndTwoWorkers(t *testing.T) {
 	management(http.MethodPost, "/plans/"+plan.ID.String()+"/run", nil, &run, http.StatusAccepted)
 	barrier := t.TempDir()
 	for _, w := range workers {
-		defer startNativeWorker(t, base, w.Name, w.Token, fixtureName+"_BARRIER="+barrier)()
+		defer startNativeWorker(t, base, w.Name, w.Token, fixtureName+"_BARRIER="+barrier, fixtureName+"_REGION=us")()
 	}
 	for run.State != "finished" && sleepContext(ctx, 100*time.Millisecond) {
 		management(http.MethodGet, "/runs/"+run.ID.String(), nil, &run, http.StatusOK)

@@ -45,13 +45,20 @@ WITH matched AS (
         SELECT other.id, other.state, other.reason, other.finished_at
         FROM harvest_v2.run_items other JOIN harvest_v2.collection_runs o ON o.id = other.run_id
         WHERE other.canonical_source_key = i.canonical_source_key
-            AND (r.kind = 'steam.players' OR other.scope_key = i.scope_key) AND other.shared_work_id IS NULL
+            AND (r.kind = 'steam.players' OR other.scope_key = i.scope_key
+                OR (r.provider='steam' AND other.scope - 'egress_region' - 'egress_set' = i.scope - 'egress_region' - 'egress_set')
+                OR (r.kind='web.http' AND other.state='completed' AND i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
+                    AND other.scope - 'egress_region' - 'egress_set'=i.scope))
+            AND other.shared_work_id IS NULL
             AND o.kind = r.kind AND o.id <> r.id
             AND (r.kind <> 'steam.players' OR o.window_start = r.window_start)
             AND (
                 (other.state IN ('pending', 'leased') AND o.state = 'running' AND o.window_end > clock_timestamp()
                     AND (r.plan_id IS NULL OR o.plan_id IS NULL))
-                OR (other.state = 'completed' AND (
+                OR (other.state = 'completed'
+                    AND (r.provider <> 'steam' OR r.kind='steam.players' OR EXISTS (
+                        SELECT FROM harvest_v2.network_grants g WHERE g.work_id=other.id AND g.egress_set='INTL' AND g.used>0))
+                    AND (
                     r.kind = 'steam.players'
                     OR (o.plan_id IS NULL AND r.plan_id IS NOT NULL AND other.finished_at >= r.window_start)
                     OR (r.plan_id IS NULL AND NOT sqlc.arg(refresh)::boolean
@@ -92,9 +99,18 @@ SELECT i.id, r.id AS run_id, r.kind, i.canonical_source_key, i.scope, (i.shared_
         WHEN i.state = 'pending' AND o.state IS NOT NULL THEN o.state ELSE i.state END::text AS state,
     coalesce(i.reason, o.reason, '')::text AS reason,
     coalesce(i.started_at, o.started_at) AS started_at,
-    coalesce(i.finished_at, o.finished_at) AS finished_at
+    coalesce(i.finished_at, o.finished_at) AS finished_at,
+    coalesce(g.worker_id,'')::text AS worker, coalesce(g.egress_group,'')::text AS egress_group,
+    coalesce(g.region,'')::text AS actual_region, coalesce(g.egress_set,'')::text AS actual_set,
+    coalesce(g.failure_stage,'')::text AS failure_stage,
+    EXISTS (SELECT FROM harvest_v2.network_grants prior WHERE prior.work_id=coalesce(o.id,i.id) AND prior.reassigned) AS redispatched
 FROM harvest_v2.collection_request_runs link JOIN harvest_v2.collection_runs r ON r.id = link.run_id
 JOIN harvest_v2.run_items i ON i.run_id = r.id LEFT JOIN harvest_v2.run_items o ON o.id = i.shared_work_id
+LEFT JOIN LATERAL (
+    SELECT ng.worker_id,ng.egress_group,ng.region,ng.egress_set,ng.failure_stage
+    FROM harvest_v2.network_grants ng WHERE ng.work_id=coalesce(o.id,i.id)
+    ORDER BY ng.generation DESC LIMIT 1
+) g ON true
 WHERE link.request_id = $1
 ORDER BY r.kind, i.canonical_source_key, i.scope_key;
 
@@ -143,14 +159,18 @@ ORDER BY r.observed_at DESC LIMIT 1;
 
 -- name: CollectionRouteAvailable :one
 SELECT EXISTS (
+    SELECT FROM harvest_v2.network_ready_routes n
+    WHERE n.class=sqlc.arg(request_class)::text
+        AND (sqlc.arg(region)::text='' OR n.region=sqlc.arg(region)::text)
+        AND (sqlc.arg(egress_set)::text='' OR n.egress_set=sqlc.arg(egress_set)::text)
+);
+
+-- name: CollectionRouteConfigured :one
+SELECT EXISTS (
     SELECT FROM harvest_v2.network_nodes n
     JOIN harvest_v2.network_workers w ON w.id = n.worker_id
-    JOIN harvest_v2.network_group_leases g ON g.egress_group = n.egress_group AND g.worker_id = w.id AND g.boot_id = w.boot_id
     JOIN harvest_v2.network_policies p ON p.egress_group = n.egress_group
-    LEFT JOIN harvest_v2.network_accounts a ON a.id = p.account_id
-    WHERE n.enabled AND w.enabled AND p.enabled AND w.online_until > clock_timestamp()
-        AND g.expires_at > clock_timestamp() AND p.class = sqlc.arg(request_class)::text
-        AND (sqlc.arg(region)::text = '' OR upper(n.region) = sqlc.arg(region)::text)
-        AND (p.cooldown_until IS NULL OR p.cooldown_until <= clock_timestamp())
-        AND (p.account_id IS NULL OR a.enabled AND (a.cooldown_until IS NULL OR a.cooldown_until <= clock_timestamp()))
+    WHERE n.enabled AND w.enabled AND p.enabled AND p.class=sqlc.arg(request_class)::text
+        AND (sqlc.arg(region)::text='' OR n.region=sqlc.arg(region)::text)
+        AND (sqlc.arg(egress_set)::text='' OR n.egress_set=sqlc.arg(egress_set)::text)
 );
