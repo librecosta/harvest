@@ -49,7 +49,8 @@ func TestNativeSourceRouting(t *testing.T) {
 	}
 	cn := path{"fixture-route-cn", "route-physical-cn", "CN", "CN", "fixture-test-routing-cn-0123456789012345", uuid.NewV7()}
 	us := path{"fixture-route-us", "route-physical-us", "US", "INTL", "fixture-test-routing-us-0123456789012345", uuid.NewV7()}
-	for _, p := range []path{cn, us} {
+	hk := path{"fixture-route-hk", "route-physical-hk", "HK", "INTL", "fixture-test-routing-hk-0123456789012345", uuid.NewV7()}
+	for _, p := range []path{cn, us, hk} {
 		cfg.Auth.Workers = append(cfg.Auth.Workers, config.V2Credential{Name: p.worker, Token: p.token})
 	}
 	a := newAPI(pool, cfg.Auth)
@@ -228,6 +229,27 @@ func TestNativeSourceRouting(t *testing.T) {
 		t.Fatalf("learning Work: %+v", known)
 	}
 	submitFailure(cn, known[0], "source_missing", "")
+	// A successful route from the prior weekly run still gets preference.
+	mustExec := func(statement string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, statement, args...)
+		must(err)
+	}
+	const preferenceSource = "https://cn-only.example.org"
+	mustExec(`UPDATE harvest_v2.source_routes SET last_success_at=statement_timestamp()-interval '7 days 2 hours',
+		latency_millis=350 WHERE source_key=$1 AND egress_group=$2`, preferenceSource, cn.group)
+	var rank int
+	var latency int64
+	var youngFallback, agedFallback bool
+	must(pool.QueryRow(ctx, `SELECT
+		harvest_v2.source_route_rank('web',$1,'web.http','{}',$2),
+		harvest_v2.source_route_latency('web',$1,'web.http','{}',$2),
+		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '20 seconds'),
+		harvest_v2.route_allows_work('web',$1,'web.http','{}',$3,'web_http',statement_timestamp()-interval '31 seconds')`,
+		preferenceSource, cn.group, us.group).Scan(&rank, &latency, &youngFallback, &agedFallback))
+	if rank != 0 || latency != 3 || youngFallback || !agedFallback {
+		t.Fatalf("weekly routing preference: rank=%d latency=%d fallback=%t/%t", rank, latency, youngFallback, agedFallback)
+	}
 	again := web("cn-only.example.org")
 	pl := claim(us)
 	if len(pl) != 0 {
@@ -237,7 +259,21 @@ func TestNativeSourceRouting(t *testing.T) {
 	if len(next) != 1 || next[0].Work.RunID != again.Items[0].RunID {
 		t.Fatalf("known source did not prefer CN: %+v", next)
 	}
+	var busyFallback bool
+	must(pool.QueryRow(ctx, `SELECT harvest_v2.route_allows_work('web',$1,'web.http','{}',$2,'web_http',statement_timestamp())`,
+		preferenceSource, us.group).Scan(&busyFallback))
+	if !busyFallback {
+		t.Fatal("preferred route with no free slot blocked a healthy alternative")
+	}
 	submitFailure(cn, next[0], "source_missing", "")
+
+	mustExec(`UPDATE harvest_v2.source_routes SET last_success_at=statement_timestamp()-interval '8 days 1 second'
+		WHERE source_key=$1 AND egress_group=$2`, preferenceSource, cn.group)
+	must(pool.QueryRow(ctx, `SELECT harvest_v2.source_route_rank('web',$1,'web.http','{}',$2),
+		harvest_v2.source_route_latency('web',$1,'web.http','{}',$2)`, preferenceSource, cn.group).Scan(&rank, &latency))
+	if rank != 1 || latency != 0 {
+		t.Fatalf("expired routing preference was retained: rank=%d latency=%d", rank, latency)
+	}
 
 	plan, err := a.collection.SavePlan(ctx, uuid.Nil(), 0, collection.PlanSpec{Provider: "web", Kind: "web.http",
 		Scopes:   []collection.Scope{{EgressRegion: "CN"}},
@@ -257,9 +293,58 @@ func TestNativeSourceRouting(t *testing.T) {
 	submitFailure(cn, exact[0], "timeout", "connection")
 	fixed, err = a.collection.GetCollectionRequest(ctx, owner, "web", fixed.ID)
 	must(err)
-	if fixed.State != "failed" || fixed.Items[0].ActualRegion != "CN" || fixed.Items[0].Redispatched {
-		t.Fatalf("fixed observation lost real CN failure: %+v", fixed)
+	if fixed.State != "pending" || fixed.Items[0].ActualRegion != "CN" || !fixed.Items[0].Redispatched {
+		t.Fatalf("fixed observation did not retain a retry in CN: %+v", fixed)
 	}
+	mustExec("UPDATE harvest_v2.run_items SET available_at=clock_timestamp() WHERE id=$1", exact[0].Work.ID)
+	if outside := claim(us); len(outside) != 0 {
+		t.Fatalf("US claimed a retry for fixed CN observation: %+v", outside)
+	}
+	retried := claim(cn)
+	if len(retried) != 1 || retried[0].Work.ID != exact[0].Work.ID || retried[0].Work.LeaseGeneration != 2 {
+		t.Fatalf("expected in-region retry of the same Work: %+v", retried)
+	}
+	submitFailure(cn, retried[0], "timeout", "connection")
+	fixed, err = a.collection.GetCollectionRequest(ctx, owner, "web", fixed.ID)
+	must(err)
+	if fixed.State != "failed" || fixed.Items[0].ActualRegion != "CN" || len(claim(cn)) != 0 {
+		t.Fatalf("fixed observation did not exhaust its attempt limit in CN: %+v", fixed)
+	}
+
+	plan.Scopes = []collection.Scope{{EgressSet: "INTL"}}
+	plan, err = a.collection.SavePlan(ctx, plan.ID, plan.Revision, plan.PlanSpec)
+	must(err)
+	enable(hk)
+	regional, err := a.collection.RequestCollection(ctx, owner, "web", collection.RequestSpec{
+		Execution: "manual", SourceKeys: []string{"https://fixed.example.org"}, Kinds: []string{"web.http"}, Refresh: true,
+	})
+	must(err)
+	firstInSet := claim(us)
+	if len(firstInSet) != 1 || firstInSet[0].Work.RunID != regional.Items[0].RunID {
+		t.Fatalf("expected first Work in the INTL set: %+v", firstInSet)
+	}
+	submitFailure(us, firstInSet[0], "timeout", "connection")
+	mustExec("UPDATE harvest_v2.run_items SET available_at=clock_timestamp() WHERE id=$1", firstInSet[0].Work.ID)
+	if outside := claim(cn); len(outside) != 0 {
+		t.Fatalf("CN claimed a retry for fixed INTL set: %+v", outside)
+	}
+	if failed := claim(us); len(failed) != 0 {
+		t.Fatalf("failed US route preempted HK in the same set: %+v", failed)
+	}
+	retryInSet := claim(hk)
+	if len(retryInSet) != 1 || retryInSet[0].Work.ID != firstInSet[0].Work.ID || retryInSet[0].Work.LeaseGeneration != 2 {
+		t.Fatalf("expected HK to take over the same Work in INTL: %+v", retryInSet)
+	}
+	submitPage(hk, retryInSet[0])
+	regional, err = a.collection.GetCollectionRequest(ctx, owner, "web", regional.ID)
+	must(err)
+	if regional.State != "completed" || regional.Items[0].ActualRegion != "HK" || regional.Items[0].ActualSet != "INTL" {
+		t.Fatalf("fixed set retry has incorrect provenance: %+v", regional)
+	}
+	// The dual-region check below starts with a clean source route and verifies
+	// that the prior successful HK response cannot stand in for either region.
+	mustExec("DELETE FROM harvest_v2.source_routes WHERE source_key='https://fixed.example.org'")
+
 	// A full Run can request both regions and Auto. With a healthy response in
 	// each fixed region, Auto does not send a third request for the page.
 	plan.Enabled = true
@@ -288,7 +373,7 @@ func TestNativeSourceRouting(t *testing.T) {
 	var observedRegions string
 	must(pool.QueryRow(ctx, `SELECT string_agg(DISTINCT egress_region,',' ORDER BY egress_region)
 		FROM harvest_v2.current_results WHERE provider='web' AND source_key='https://fixed.example.org' AND section='http'`).Scan(&observedRegions))
-	if observedRegions != "CN,US" {
+	if observedRegions != "CN,HK,US" {
 		t.Fatalf("fixed observations lost actual regional evidence: %s", observedRegions)
 	}
 }

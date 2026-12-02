@@ -218,7 +218,8 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 			return false, err
 		}
 	}
-	retry = retry && row.AttemptLimit != nil && (row.Provider == "steam" || scope.EgressRegion == "" && scope.EgressSet == "")
+	// The next claim and grant enforce the original region or egress set.
+	retry = retry && row.AttemptLimit != nil
 	if retry {
 		previous, err := q.CountWorkNetworkAttempts(ctx, v2queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
 		if err != nil {
