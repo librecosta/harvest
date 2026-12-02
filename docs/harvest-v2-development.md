@@ -56,6 +56,14 @@ authenticated heartbeat. Stop foreground development processes with Ctrl+C.
 - `POST /internal/v2/management/plans/{id}/run` prepares the full active
   inventory for the plan's request conditions. List its runs at
   `GET /internal/v2/management/plans/{id}/runs`.
+- `GET /internal/v2/management/runs` lists retained Runs across plans and
+  direct collection in descending creation order. Optional filters are
+  `plan` (plan UUID or `on-demand`), `kind`, `execution` (`scheduled`,
+  `manual` or `prefill`), `view` (`active` or `attention`) and `from`
+  (inclusive RFC 3339 creation time). Active includes preparing and running;
+  attention includes partial and failed runs. The response contains `items`
+  and an optional `next_page` cursor. Pass it unchanged as `after` with
+  the same filters. `limit` defaults to 20 and may be 1–50.
 - Check `GET /internal/v2/management/product-sources/coverage` for member and
   distinct source counts, `GET /internal/v2/management/runs/{id}/diagnostics`
   for bounded Work outcomes and reserved budget settlement, and

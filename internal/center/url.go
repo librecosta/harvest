@@ -29,6 +29,7 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 	management.Post("/plans/:id/run", a.runPlan)
 	management.Get("/plans/:id/runs", a.listRuns)
 	management.Get("/on-demand/runs", a.listOnDemandRuns)
+	management.Get("/runs", a.runHistory)
 	management.Get("/runs/:id/capacity", a.runCapacity)
 	management.Get("/runs/:id/diagnostics", a.runDiagnostics)
 	management.Get("/runs/:id", a.getRun)

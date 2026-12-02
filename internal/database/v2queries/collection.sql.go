@@ -706,6 +706,124 @@ func (q *Queries) ListCollectionRuns(ctx context.Context, planID uuid.UUID) ([]H
 	return items, nil
 }
 
+const listRunHistory = `-- name: ListRunHistory :many
+WITH page AS MATERIALIZED (
+    SELECT id FROM harvest_v2.collection_runs
+    WHERE ($1::uuid IS NULL OR plan_id = $1::uuid)
+      AND (NOT $2::boolean OR plan_id IS NULL)
+      AND ($3::text IS NULL OR kind = $3::text)
+      AND ($4::text IS NULL OR execution = $4::text)
+      AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz)
+      AND ($6::timestamptz IS NULL
+           OR (created_at, id) < ($6::timestamptz, $7::uuid))
+      AND CASE $8::text
+            WHEN 'active' THEN state <> 'finished'
+            WHEN 'attention' THEN result IN ('partial', 'failed')
+            ELSE true
+          END
+    ORDER BY created_at DESC, id DESC
+    LIMIT $9
+)
+SELECT r.id, r.plan_id, r.provider, r.kind, r.plan_revision, r.scopes, r.slot_at, r.window_start, r.window_end, r.state, r.result, r.source_count, r.work_count, r.completed_count, r.failed_count, r.expired_count, r.cancelled_count, r.last_claim_at, r.created_at, r.prepared_at, r.finished_at, r.catalog_continues, r.partial_count, r.execution,
+    coalesce(progress.completed, r.completed_count)::bigint AS completed,
+    coalesce(progress.partial, r.partial_count)::bigint AS partial,
+    coalesce(progress.failed, r.failed_count)::bigint AS failed,
+    coalesce(progress.expired, r.expired_count)::bigint AS expired,
+    coalesce(progress.cancelled, r.cancelled_count)::bigint AS cancelled
+FROM page JOIN harvest_v2.collection_runs r ON r.id = page.id
+LEFT JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE i.state = 'completed') AS completed,
+        count(*) FILTER (WHERE i.state = 'partial') AS partial,
+        count(*) FILTER (WHERE i.state = 'failed') AS failed,
+        count(*) FILTER (WHERE i.state = 'expired') AS expired,
+        count(*) FILTER (WHERE i.state = 'cancelled') AS cancelled
+    FROM harvest_v2.run_items i WHERE r.state = 'running' AND i.run_id = r.id
+    HAVING r.state = 'running'
+) progress ON true
+ORDER BY r.created_at DESC, r.id DESC
+`
+
+type ListRunHistoryParams struct {
+	PlanID      *uuid.UUID
+	OnDemand    bool
+	Kind        *string
+	Execution   *string
+	CreatedFrom *time.Time
+	CursorTime  *time.Time
+	CursorID    *uuid.UUID
+	View        string
+	PageLimit   int32
+}
+
+type ListRunHistoryRow struct {
+	HarvestV2CollectionRun HarvestV2CollectionRun
+	Completed              int64
+	Partial                int64
+	Failed                 int64
+	Expired                int64
+	Cancelled              int64
+}
+
+func (q *Queries) ListRunHistory(ctx context.Context, arg ListRunHistoryParams) ([]ListRunHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listRunHistory,
+		arg.PlanID,
+		arg.OnDemand,
+		arg.Kind,
+		arg.Execution,
+		arg.CreatedFrom,
+		arg.CursorTime,
+		arg.CursorID,
+		arg.View,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunHistoryRow{}
+	for rows.Next() {
+		var i ListRunHistoryRow
+		if err := rows.Scan(
+			&i.HarvestV2CollectionRun.ID,
+			&i.HarvestV2CollectionRun.PlanID,
+			&i.HarvestV2CollectionRun.Provider,
+			&i.HarvestV2CollectionRun.Kind,
+			&i.HarvestV2CollectionRun.PlanRevision,
+			&i.HarvestV2CollectionRun.Scopes,
+			&i.HarvestV2CollectionRun.SlotAt,
+			&i.HarvestV2CollectionRun.WindowStart,
+			&i.HarvestV2CollectionRun.WindowEnd,
+			&i.HarvestV2CollectionRun.State,
+			&i.HarvestV2CollectionRun.Result,
+			&i.HarvestV2CollectionRun.SourceCount,
+			&i.HarvestV2CollectionRun.WorkCount,
+			&i.HarvestV2CollectionRun.CompletedCount,
+			&i.HarvestV2CollectionRun.FailedCount,
+			&i.HarvestV2CollectionRun.ExpiredCount,
+			&i.HarvestV2CollectionRun.CancelledCount,
+			&i.HarvestV2CollectionRun.LastClaimAt,
+			&i.HarvestV2CollectionRun.CreatedAt,
+			&i.HarvestV2CollectionRun.PreparedAt,
+			&i.HarvestV2CollectionRun.FinishedAt,
+			&i.HarvestV2CollectionRun.CatalogContinues,
+			&i.HarvestV2CollectionRun.PartialCount,
+			&i.HarvestV2CollectionRun.Execution,
+			&i.Completed,
+			&i.Partial,
+			&i.Failed,
+			&i.Expired,
+			&i.Cancelled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCollectionPlan = `-- name: LockCollectionPlan :one
 SELECT id, provider, kind, enabled, revision, schedule, scopes, next_slot_at, last_missed_at, updated_at FROM harvest_v2.collection_plans WHERE id = $1 FOR UPDATE
 `

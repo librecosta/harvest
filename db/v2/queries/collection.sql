@@ -41,6 +41,42 @@ SELECT * FROM harvest_v2.collection_runs WHERE id = $1;
 -- name: ListCollectionRuns :many
 SELECT * FROM harvest_v2.collection_runs WHERE plan_id = sqlc.arg(plan_id)::uuid ORDER BY created_at DESC, id DESC LIMIT 100;
 
+-- name: ListRunHistory :many
+WITH page AS MATERIALIZED (
+    SELECT id FROM harvest_v2.collection_runs
+    WHERE (sqlc.narg(plan_id)::uuid IS NULL OR plan_id = sqlc.narg(plan_id)::uuid)
+      AND (NOT sqlc.arg(on_demand)::boolean OR plan_id IS NULL)
+      AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
+      AND (sqlc.narg(execution)::text IS NULL OR execution = sqlc.narg(execution)::text)
+      AND (sqlc.narg(created_from)::timestamptz IS NULL OR created_at >= sqlc.narg(created_from)::timestamptz)
+      AND (sqlc.narg(cursor_time)::timestamptz IS NULL
+           OR (created_at, id) < (sqlc.narg(cursor_time)::timestamptz, sqlc.narg(cursor_id)::uuid))
+      AND CASE sqlc.arg(view)::text
+            WHEN 'active' THEN state <> 'finished'
+            WHEN 'attention' THEN result IN ('partial', 'failed')
+            ELSE true
+          END
+    ORDER BY created_at DESC, id DESC
+    LIMIT sqlc.arg(page_limit)
+)
+SELECT sqlc.embed(r),
+    coalesce(progress.completed, r.completed_count)::bigint AS completed,
+    coalesce(progress.partial, r.partial_count)::bigint AS partial,
+    coalesce(progress.failed, r.failed_count)::bigint AS failed,
+    coalesce(progress.expired, r.expired_count)::bigint AS expired,
+    coalesce(progress.cancelled, r.cancelled_count)::bigint AS cancelled
+FROM page JOIN harvest_v2.collection_runs r ON r.id = page.id
+LEFT JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE i.state = 'completed') AS completed,
+        count(*) FILTER (WHERE i.state = 'partial') AS partial,
+        count(*) FILTER (WHERE i.state = 'failed') AS failed,
+        count(*) FILTER (WHERE i.state = 'expired') AS expired,
+        count(*) FILTER (WHERE i.state = 'cancelled') AS cancelled
+    FROM harvest_v2.run_items i WHERE r.state = 'running' AND i.run_id = r.id
+    HAVING r.state = 'running'
+) progress ON true
+ORDER BY r.created_at DESC, r.id DESC;
+
 -- name: CollectionRunProgress :one
 SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
     count(*) FILTER (WHERE state = 'partial') AS partial,

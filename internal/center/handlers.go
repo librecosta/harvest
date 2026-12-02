@@ -153,6 +153,18 @@ func (a *api) listRuns(c fiber.Ctx) error {
 	return reply(c, 200, runs, err)
 }
 
+func (a *api) runHistory(c fiber.Ctx) error {
+	limit, err := strconv.ParseInt(c.Query("limit", "20"), 10, 32)
+	if err != nil {
+		return reply(c, 0, nil, errInput)
+	}
+	history, err := a.collection.RunHistory(c.Context(), collection.RunHistoryFilter{
+		Plan: c.Query("plan"), Kind: c.Query("kind"), Execution: c.Query("execution"), View: c.Query("view"),
+		From: c.Query("from"), After: c.Query("after"), Limit: int32(limit),
+	})
+	return reply(c, 200, history, err)
+}
+
 func (a *api) getRun(c fiber.Ctx) error {
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
