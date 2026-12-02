@@ -291,6 +291,7 @@ func validAssignment(a protocol.Assignment, req collectors.Request) bool {
 	w := a.Work
 	if w.ID == uuid.Nil() || w.RunID == uuid.Nil() || w.LeaseID == uuid.Nil() || w.LeaseGeneration < 1 ||
 		a.AllowanceID == uuid.Nil() || a.ValidUntil.After(w.LeaseUntil) || len(a.Group) == 0 || len(a.Group) > 80 ||
+		!a.RequestUntil.IsZero() && (a.RequestUntil.After(a.ValidUntil) || !a.RequestUntil.After(a.ValidFrom)) ||
 		a.Class == "" || a.Class != collectors.Class(req.Kind) || collectors.MaxRequests(req) == 0 ||
 		a.Requests <= 0 || a.Requests > 128 || a.Requests > a.Policy.Requests || !validPolicy(a.Policy) || len(a.Network.Paths) != 1 {
 		return false

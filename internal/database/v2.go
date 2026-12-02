@@ -34,7 +34,7 @@ func checkTarget(ctx context.Context, pool *pgxpool.Pool) error {
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var version int64
 	var applied, tablesPresent bool
-	const expected = 13
+	const expected = 14
 	err := pool.QueryRow(ctx, `SELECT version_id, is_applied,
 		pg_catalog.to_regclass('harvest_v2.product_sources') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.source_members') IS NOT NULL

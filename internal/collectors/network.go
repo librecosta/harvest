@@ -159,7 +159,7 @@ func (g *localGate) Acquire(ctx context.Context, intent egress.Intent) (egress.G
 	if g.count >= g.source.MaxRequests {
 		return egress.Grant{}, egress.ErrBudget
 	}
-	if intent.Previous != (uuid.UUID{}) && g.redirects[intent.Previous] != egress.RedirectDigest(intent.RequestURI) {
+	if intent.Previous != (uuid.UUID{}) && g.redirects[intent.Previous] != egress.RedirectDigest(intent.Destination+intent.RequestURI) {
 		return egress.Grant{}, egress.ErrPolicy
 	}
 	if g.source.Robots {

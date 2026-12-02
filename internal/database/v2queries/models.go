@@ -114,6 +114,8 @@ type HarvestV2NetworkGrant struct {
 	FailureStage      string
 	ResultCode        string
 	Reassigned        bool
+	RequestUntil      *time.Time
+	Diagnostics       []byte
 }
 
 type HarvestV2NetworkGroupLease struct {

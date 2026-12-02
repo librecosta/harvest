@@ -32,6 +32,7 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 	management.Get("/runs", a.runHistory)
 	management.Get("/runs/:id/capacity", a.runCapacity)
 	management.Get("/runs/:id/diagnostics", a.runDiagnostics)
+	management.Get("/runs/:id/work", a.runWork)
 	management.Get("/runs/:id", a.getRun)
 	management.Get("/result-retention", a.retention)
 	management.Put("/result-retention", a.updateRetention)

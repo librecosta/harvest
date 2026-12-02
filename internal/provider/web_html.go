@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ type pageFacts struct {
 type pageEvidence struct {
 	pageFacts
 	SemanticSHA256 string `json:"semantic_sha256"`
+	MetadataScope  string `json:"metadata_scope,omitempty"`
 }
 
 var ogFields = []string{"title", "description", "type", "url", "image", "image:alt", "site_name", "locale"}
@@ -58,6 +60,10 @@ func pageURL(base *url.URL, raw string) string {
 }
 
 func parsePage(body []byte, contentType string, base *url.URL, signals webSignals) (pageEvidence, error) {
+	return parsePagePrefix(body, contentType, base, signals, false, false)
+}
+
+func parsePagePrefix(body []byte, contentType string, base *url.URL, signals webSignals, cut, salvage bool) (pageEvidence, error) {
 	enc, label, certain := charset.DetermineEncoding(body, contentType)
 	// Prefer full-document UTF-8 over the detector's ambiguous Windows-1252
 	// fallback. An explicit HTTP charset or BOM still takes precedence.
@@ -65,27 +71,52 @@ func parsePage(body []byte, contentType string, base *url.URL, signals webSignal
 		body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	} else if certain || label != "windows-1252" || !utf8.Valid(body) {
 		decoded, err := io.ReadAll(io.LimitReader(enc.NewDecoder().Reader(bytes.NewReader(body)), webBodyLimit+1))
-		if err != nil || len(decoded) > webBodyLimit {
+		if err != nil || len(decoded) > webBodyLimit && !salvage {
 			return pageEvidence{}, errors.New("HTML decoding exceeded bounds")
 		}
-		body = decoded
+		cut = cut || len(decoded) > webBodyLimit
+		body = decoded[:min(len(decoded), webBodyLimit)]
 	}
 	out := pageFacts{Ruleset: webRuleset, OpenGraph: make(map[string]string), Twitter: make(map[string]string)}
 	z := html.NewTokenizer(bytes.NewReader(body))
 	z.SetMaxBuf(64 << 10)
-	var title, linked, bodyStarted bool
+	if salvage {
+		// The homepage prefix is already bounded. Allow one inline script or
+		// style token inside that prefix to finish so the later Head tags can
+		// still be visited. Strict callers keep the smaller token ceiling.
+		z.SetMaxBuf(webBodyLimit)
+	}
+	var title, linked, bodyStarted, headComplete bool
+	var titleText string
 	var doc bool
 	var hints homepageLinks
+	finish := func(complete bool) (pageEvidence, error) {
+		if !doc {
+			return pageEvidence{}, errors.New("HTML could not be interpreted")
+		}
+		hints.apply(&out, base)
+		out.Icons = sortedUnique(out.Icons)
+		out.Technology = identify(signals)
+		scope := ""
+		if !complete {
+			if headComplete {
+				scope = "head"
+			} else if out.Title != "" || out.Description != "" || out.Language != "" || out.Canonical != "" ||
+				len(out.OpenGraph)+len(out.Twitter)+len(out.Icons)+len(out.AssetCandidates) > 0 {
+				scope = "prefix"
+			} else {
+				return pageEvidence{}, errors.New("HTML prefix yielded no usable fields")
+			}
+		}
+		return pageEvidence{pageFacts: out, SemanticSHA256: pageHash(out), MetadataScope: scope}, nil
+	}
 	for range 25000 {
 		switch z.Next() {
 		case html.ErrorToken:
-			if z.Err() != io.EOF || !doc {
+			if z.Err() != io.EOF && !salvage {
 				return pageEvidence{}, errors.New("HTML cannot be interpreted within bounds")
 			}
-			hints.apply(&out, base)
-			out.Icons = sortedUnique(out.Icons)
-			out.Technology = identify(signals)
-			return pageEvidence{out, pageHash(out)}, nil
+			return finish(z.Err() == io.EOF && !cut)
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tag, attrs := z.TagName()
 			name := string(tag)
@@ -95,10 +126,11 @@ func parsePage(body []byte, contentType string, base *url.URL, signals webSignal
 			}
 			switch name {
 			case "body":
-				bodyStarted = true
+				bodyStarted, headComplete = true, true
 				continue
 			case "title":
 				title = !bodyStarted && out.Title == ""
+				titleText = ""
 				continue
 			case "astro-island":
 				signals["marker:astro-island"] = true
@@ -163,22 +195,92 @@ func parsePage(body []byte, contentType string, base *url.URL, signals webSignal
 			tag, _ := z.TagName()
 			switch string(tag) {
 			case "title":
+				if title {
+					out.Title = titleText
+				}
 				title = false
+			case "head":
+				headComplete = true
 			case "script":
 				linked = false
 			}
 		case html.TextToken:
 			switch {
 			case title:
-				out.Title = cleanText(string(z.Text()), 512)
-				title = false
+				titleText = cleanText(string(z.Text()), 512)
 			case linked:
 				out.LinkedData = appendLinked(out.LinkedData, base, z.Raw())
 				linked = false
 			}
 		}
 	}
+	if salvage {
+		return finish(false)
+	}
 	return pageEvidence{}, errors.New("too many HTML tokens")
+}
+
+// MergeWebHTMLPrefix keeps prior fields which were outside this bounded read.
+// It is called under the result-head lock, after validating the fresh data.
+func MergeWebHTMLPrefix(fresh, previous jsontext.Value) (jsontext.Value, string, error) {
+	v, err := ObservationObject[pageEvidence](fresh)
+	if err != nil || v.MetadataScope == "" || len(previous) == 0 {
+		return fresh, "", err
+	}
+	old, err := ObservationObject[pageEvidence](previous)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, field := range []struct {
+		current *string
+		prior   string
+	}{
+		{&v.Title, old.Title}, {&v.Description, old.Description}, {&v.Language, old.Language},
+		{&v.Canonical, old.Canonical}, {&v.Manifest, old.Manifest},
+	} {
+		if *field.current == "" {
+			*field.current = field.prior
+		}
+	}
+	v.OpenGraph = preserveWebMap(v.OpenGraph, old.OpenGraph)
+	v.Twitter = preserveWebMap(v.Twitter, old.Twitter)
+	if len(v.Icons) == 0 {
+		v.Icons = old.Icons
+	}
+	if len(v.LinkedData) == 0 {
+		v.LinkedData = old.LinkedData
+	}
+	if len(v.Technology) == 0 {
+		v.Technology = old.Technology
+	}
+	if len(v.Feeds) == 0 {
+		v.Feeds = old.Feeds
+	}
+	if len(v.AssetCandidates) == 0 {
+		v.AssetCandidates = old.AssetCandidates
+	}
+	v.SemanticSHA256 = pageHash(v.pageFacts)
+	data, semantic, err := webData(true, v, v.pageFacts)
+	return data, hashWeb(append([]byte("present\x00"), semantic...)), err
+}
+
+func preserveWebMap(new, old map[string]string) map[string]string {
+	if len(old) == 0 {
+		return new
+	}
+	union := maps.Clone(old)
+	maps.Copy(union, new)
+	return union
+}
+
+func WebHTMLPrefix(raw jsontext.Value) bool {
+	v, err := ObservationObject[pageEvidence](raw)
+	return err == nil && v.MetadataScope == "prefix"
+}
+
+func WebHTMLBounded(raw jsontext.Value) bool {
+	v, err := ObservationObject[pageEvidence](raw)
+	return err == nil && v.MetadataScope != ""
 }
 
 func pageMeta(out *pageFacts, base *url.URL, attrs map[string]string, signals webSignals) {
@@ -304,7 +406,8 @@ func pageHash(v pageFacts) string {
 
 func normalizeHTML(task Task, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
 	v, err := ObservationObject[pageEvidence](value)
-	valid := err == nil && state == "present" && validText(v.Title, 512) && validText(v.Description, 1024) &&
+	valid := err == nil && state == "present" && (v.MetadataScope == "" || v.MetadataScope == "head" || v.MetadataScope == "prefix") &&
+		validText(v.Title, 512) && validText(v.Description, 1024) &&
 		validText(v.Language, 35) && v.Canonical == pageURL(nil, v.Canonical) && v.Manifest == pageURL(nil, v.Manifest) &&
 		len(v.Icons) <= 4 && len(v.LinkedData) <= 4 && v.Ruleset == webRuleset && validTechnology(v.Technology)
 	for _, icon := range v.Icons {

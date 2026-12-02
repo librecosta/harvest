@@ -17,6 +17,7 @@ import (
 	"github.com/librecosta/harvest/internal/collectors"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
+	"github.com/librecosta/harvest/internal/database/v2queries"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/protocol"
@@ -81,7 +82,7 @@ func TestNativeSourceRouting(t *testing.T) {
 		must(err)
 		for _, class := range []string{collectors.WebHTTP, collectors.SteamStorefront} {
 			_, err := a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: p.group, Class: class, WindowSeconds: 60, Requests: 120, Burst: 12, Concurrency: 1,
-				MaxAttempts: 2, TimeoutSeconds: 6, RetrySeconds: 1, CooldownSeconds: 20, Enabled: true}, 0)
+				MaxAttempts: 2, TimeoutSeconds: 120, RetrySeconds: 1, CooldownSeconds: 20, Enabled: true}, 0)
 			must(err)
 		}
 		var heartbeat protocol.HeartbeatResponse
@@ -136,6 +137,19 @@ func TestNativeSourceRouting(t *testing.T) {
 	first := claim(cn)
 	if len(first) != 1 || first[0].Work.RunID != retry.Items[0].RunID {
 		t.Fatalf("first route: %+v", first)
+	}
+	grant := first[0]
+	if !grant.RequestUntil.Before(grant.ValidUntil) || grant.ValidUntil.Sub(grant.ValidFrom) < 120*time.Second {
+		t.Fatalf("quota cutoff constrained a valid 120-second policy: %+v", grant)
+	}
+	q := v2queries.New(pool)
+	// Evaluate the next fixed window before the old grant settles. Its quota
+	// belongs to the previous window but its execution slot still counts.
+	usage, err := q.NetworkGroupUsage(ctx, v2queries.NetworkGroupUsageParams{EgressGroup: cn.group,
+		Class: collectors.WebHTTP, WindowStart: grant.RequestUntil, AsOf: grant.RequestUntil})
+	must(err)
+	if usage.Booked != 0 || usage.Active != 1 {
+		t.Fatalf("next-window quota or live concurrency miscounted: %+v", usage)
 	}
 	enable(us)
 	for range appid.Items {

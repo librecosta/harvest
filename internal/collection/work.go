@@ -278,8 +278,11 @@ func (s *Service) Renew(ctx context.Context, worker string, tokens []LeaseToken,
 
 // DeferWork releases work without recording a network attempt. A replay after
 // settlement may find the work already pending, expired, or leased again.
-func (s *Service) DeferWork(ctx context.Context, tx pgx.Tx, worker string, token LeaseToken) error {
+func (s *Service) DeferWork(ctx context.Context, tx pgx.Tx, worker string, token LeaseToken, windowClosed bool) error {
 	reason := "waiting_budget_or_node"
+	if windowClosed {
+		reason = "request_budget_window_closed"
+	}
 	_, err := s.q.WithTx(tx).CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{
 		ID: token.ID, LeaseID: token.LeaseID, LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration,
 		NextState: "pending", RetrySeconds: 1, Attempts: 0, Reason: &reason,

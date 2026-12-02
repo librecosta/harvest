@@ -120,4 +120,6 @@ shared ledger across two egress groups and the current Players slot. The
 remaining native suites cover registry, snapshots, Steam Events persistence
 and partially successful Work. See the
 [V2-B acceptance record](harvest-v2b-acceptance.md) for development runtime evidence.
+The [V2-D-R2 acceptance record](harvest-v2d-r2-acceptance.md) covers Web HTTP routing,
+grant rollover, bounded metadata and source-level diagnostics.
 The [operations guide](operations.md) documents deployment and recovery.

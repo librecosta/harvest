@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/librecosta/harvest/internal/database/v2queries"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 var (
@@ -73,11 +74,38 @@ func Record(ctx context.Context, tx pgx.Tx, provider string, effects []Effect) e
 			}
 			continue
 		}
+		if provider == "web" && effect.Section == "html" {
+			merged, err := mergeHTMLEvidence(ctx, q, effect)
+			if err != nil {
+				return err
+			}
+			effect = merged
+		}
 		if err := record(ctx, q, provider, effect); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func mergeHTMLEvidence(ctx context.Context, q *v2queries.Queries, effect Effect) (Effect, error) {
+	if !provider.WebHTMLBounded(effect.Data) {
+		return effect, nil
+	}
+	previous, err := q.GetCurrentResultData(ctx, v2queries.GetCurrentResultDataParams{
+		Provider: "web", SourceKey: effect.SourceKey, Section: effect.Section, ConditionKey: effect.ConditionKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return effect, nil
+	}
+	if err != nil {
+		return effect, err
+	}
+	data, hash, err := provider.MergeWebHTMLPrefix(effect.Data, previous)
+	if err == nil {
+		effect.Data, effect.SemanticHash = data, hash
+	}
+	return effect, err
 }
 
 func record(ctx context.Context, q *v2queries.Queries, provider string, effect Effect) error {

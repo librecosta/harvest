@@ -254,7 +254,11 @@ func (p *Pool) reserve(plan Plan, source Source, namespace, capability, pinned s
 		if selected != nil {
 			target = selected.url
 		}
-		entry.transport = routeTransport(target, source.Fixture, source.ContextTimeout, source.FixtureNetwork)
+		var routedLookup lookupIP
+		if target != nil && source.CanonicalWebRedirect && source.FixtureNetwork == nil {
+			routedLookup = newProxyResolver(target).lookup
+		}
+		entry.transport = routeTransport(target, source.Fixture, source.ContextTimeout, source.FixtureNetwork, routedLookup)
 	}
 	entry.used = now
 	p.transports[key] = entry

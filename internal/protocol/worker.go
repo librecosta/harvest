@@ -48,15 +48,16 @@ type ClaimResponse struct {
 }
 
 type Assignment struct {
-	Work        collection.Work `json:"work"`
-	AllowanceID uuid.UUID       `json:"allowance_id"`
-	Network     egress.Plan     `json:"network"`
-	Group       string          `json:"group"`
-	Class       string          `json:"class"`
-	Requests    int             `json:"requests"`
-	ValidFrom   time.Time       `json:"valid_from,omitzero"`
-	ValidUntil  time.Time       `json:"valid_until"`
-	Policy      Policy          `json:"policy"`
+	Work         collection.Work `json:"work"`
+	AllowanceID  uuid.UUID       `json:"allowance_id"`
+	Network      egress.Plan     `json:"network"`
+	Group        string          `json:"group"`
+	Class        string          `json:"class"`
+	Requests     int             `json:"requests"`
+	ValidFrom    time.Time       `json:"valid_from,omitzero"`
+	ValidUntil   time.Time       `json:"valid_until"`
+	RequestUntil time.Time       `json:"request_until,omitzero"`
+	Policy       Policy          `json:"policy"`
 }
 
 type Policy struct {
@@ -77,14 +78,17 @@ type ResultsRequest struct {
 }
 
 type Submission struct {
-	Lease             collection.LeaseToken `json:"lease"`
-	AllowanceID       uuid.UUID             `json:"allowance_id"`
-	Result            collectors.Result     `json:"result"`
-	Requests          int                   `json:"requests"`
-	RetryAfterSeconds int                   `json:"retry_after_seconds"`
-	LatencyMillis     int64                 `json:"latency_millis"`
-	FailureStage      string                `json:"failure_stage,omitempty"`
-	Deferred          bool                  `json:"deferred"`
+	Lease               collection.LeaseToken `json:"lease"`
+	AllowanceID         uuid.UUID             `json:"allowance_id"`
+	Result              collectors.Result     `json:"result"`
+	Requests            int                   `json:"requests"`
+	RetryAfterSeconds   int                   `json:"retry_after_seconds"`
+	LatencyMillis       int64                 `json:"latency_millis"`
+	FailureStage        string                `json:"failure_stage,omitempty"`
+	Deferred            bool                  `json:"deferred"`
+	RequestStarted      time.Time             `json:"request_started_at,omitzero"`
+	RequestFinished     time.Time             `json:"request_finished_at,omitzero"`
+	RequestWindowClosed bool                  `json:"request_window_closed,omitempty"`
 }
 
 // TerminalWithoutRequest permits the RDAP bootstrap map to establish a terminal

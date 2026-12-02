@@ -89,7 +89,14 @@ SELECT EXISTS (
     JOIN harvest_v2.result_contents payload ON (payload.provider,payload.content_hash)=(evidence.provider,evidence.content_hash)
     WHERE run.id=sqlc.arg(run_id) AND run.plan_id IS NOT NULL
       AND evidence.observed_at>=run.window_start AND evidence.observed_at<run.window_end
-      AND payload.data->>'body_state'='complete' AND payload.data->>'status' ~ '^2[0-9][0-9]$'
+      AND payload.data->>'status' ~ '^2[0-9][0-9]$'
+      AND EXISTS (
+        SELECT FROM harvest_v2.current_results page
+        JOIN harvest_v2.result_contents html ON (html.provider,html.content_hash)=(page.provider,page.content_hash)
+        WHERE page.provider='web' AND page.source_key=evidence.source_key AND page.section='html'
+          AND page.egress_region=evidence.egress_region AND page.egress_group=evidence.egress_group
+          AND page.observed_at=evidence.observed_at AND html.data->>'metadata_scope' IS DISTINCT FROM 'prefix'
+      )
       AND (sqlc.arg(automatic)::boolean OR (upper(evidence.egress_region)=sqlc.arg(region)::text
         AND evidence.egress_group=sqlc.arg(egress_group)::text))
 );

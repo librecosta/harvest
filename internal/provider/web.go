@@ -27,6 +27,8 @@ var webDiagnostics = []string{
 	"policy_denied", "proxy_unavailable", "transport_error", "timeout", "network_quota_deferred", "network_budget_exhausted",
 	"tls_name_mismatch", "tls_expired", "tls_untrusted", "tls_verification_failed",
 	"body_incomplete", "html_invalid", "unsupported_encoding",
+	"body_limit", "body_timeout", "body_interrupted", "non_html", "html_prefix", "redirect_not_followed", "http_no_content", "upstream_unauthorized", "upstream_forbidden",
+	"source_missing", "upstream_unavailable",
 	"resolver_unavailable", "resolver_servfail", "resolver_refused", "dns_invalid",
 	"upstream_throttled", "upstream_auth",
 }
@@ -42,7 +44,7 @@ func WebManifest(fixture *egress.FixtureNetwork) Manifest {
 				Offer: Offer{"web.http", 1, 1, "web_v1"}, Resource: "origin",
 				MinInterval: 15 * time.Minute, Timeout: 45 * time.Second, Partial: true,
 				NormalizeParams: Normalize[struct{}], Execute: acquireHTTP,
-				Network: &egress.Source{WebMethod: http.MethodGet, AllowDirect: true, RequireRegion: true,
+				Network: &egress.Source{WebMethod: http.MethodGet, CanonicalWebRedirect: true, AllowDirect: true, RequireRegion: true,
 					MaxRequests: 1 + egress.MaxWebRedirects, MaxBodyBytes: webBodyLimit, ContentTypes: []string{"text/html", "application/xhtml+xml"}, FixtureNetwork: fixture},
 				Observation: webPolicy(httpScopes, ""),
 			},

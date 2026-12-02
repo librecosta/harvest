@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -70,20 +71,45 @@ func (s *Session) webDo(r *http.Request) (*http.Response, error) {
 	for hop := 0; ; hop++ {
 		res, err := s.RoundTrip(r)
 		if err != nil {
+			if prior := r.Response; s.source.CanonicalWebRedirect && prior != nil {
+				prior.Request = prior.Request.WithContext(context.WithValue(prior.Request.Context(), redirectErrorKey{}, safeError(err)))
+				return prior, nil
+			}
 			return nil, safeError(err)
 		}
 		if hop >= int(s.source.MaxRequests)-1 || !redirectStatus(res.StatusCode) {
 			return res, nil
 		}
 		next, err := res.Location()
-		if err != nil || !s.webRedirect(next) {
+		if err != nil || !s.webRedirect(r.URL, next) {
 			return res, nil
 		}
 		_ = res.Body.Close()
 		follow := r.Clone(r.Context())
 		follow.URL, follow.Host, follow.Response = next, "", res
+		if r.URL.Scheme != next.Scheme || r.URL.Host != next.Host {
+			for key := range follow.Header {
+				switch strings.ToLower(key) {
+				case "accept", "accept-language", "user-agent":
+				default:
+					follow.Header.Del(key)
+				}
+			}
+		}
 		r = follow
 	}
+}
+
+type redirectErrorKey struct{}
+
+// ResponseRedirectError reports why a verified redirect could not be completed,
+// while letting the provider retain the HTTP response from the previous hop.
+func ResponseRedirectError(response *http.Response) error {
+	if response == nil || response.Request == nil {
+		return nil
+	}
+	err, _ := response.Request.Context().Value(redirectErrorKey{}).(error)
+	return err
 }
 
 func (s *Session) firstPath() string {
@@ -100,7 +126,29 @@ func (s Source) InitialPath() string {
 	return s.WebPath
 }
 
-func (s *Session) webRedirect(u *url.URL) bool {
-	return s.source.WebMethod == http.MethodGet && s.source.webURL(u, s.target.Origin) &&
+func (s *Session) webRedirect(from, u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	origin := s.target.Origin
+	if s.source.CanonicalWebRedirect {
+		if !WebCanonicalHop(from, u) {
+			return false
+		}
+		origin = u.Scheme + "://" + u.Host
+	}
+	return s.source.WebMethod == http.MethodGet && s.source.webURL(u, origin) &&
 		WebRequestURI(u.RequestURI()) && (s.source.WebPath == "" || DiscoveryPath(u.RequestURI()))
+}
+
+// WebCanonicalHop limits origin changes to an HTTPS upgrade or an exact www
+// alias. Each resulting connection still validates all resolved addresses.
+func WebCanonicalHop(from, to *url.URL) bool {
+	if from == nil || to == nil || to.Port() != "" || to.User != nil || to.Opaque != "" ||
+		(to.Scheme != from.Scheme && !(from.Scheme == "http" && to.Scheme == "https")) ||
+		(to.Scheme != "https" && to.Scheme != "http") || !ValidHostPort(to) {
+		return false
+	}
+	a, b := from.Hostname(), to.Hostname()
+	return a == b || strings.TrimPrefix(a, "www.") == strings.TrimPrefix(b, "www.")
 }

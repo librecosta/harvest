@@ -48,6 +48,7 @@ func (s *Service) SubmitReserved(ctx context.Context, worker, trustedRegion, tru
 
 type RouteFeedback struct {
 	GrantID                        uuid.UUID
+	RequestWindowClosed            bool
 	Used, RetryAfter, RetrySeconds int
 	LatencyMillis                  int64
 	FailureStage                   string
@@ -151,6 +152,10 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 			}
 			if requeued {
 				workState, retrySeconds = "pending", int32(max(1, feedback.RetrySeconds))
+				if feedback.RequestWindowClosed {
+					code := "request_budget_window_closed"
+					reason = &code
+				}
 				if len(effects) != 0 {
 					if err := q.MarkPriorCollectionPartial(ctx, token.ID); err != nil {
 						return err
@@ -204,9 +209,10 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 	scope Scope, group string, result collectors.Result, feedback RouteFeedback) (bool, error) {
 	outcome := ""
 	retry := feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded" && transportFailure(result.Code, feedback.FailureStage)
-	if retry {
+	if retry && !feedback.RequestWindowClosed && result.Code != "request_window_closed" {
 		outcome = "transport_failure"
-	} else if feedback.Used > 0 && (result.State == "succeeded" || result.Code == "source_missing") {
+	} else if feedback.Used > 0 && (result.State == "succeeded" || result.Code == "source_missing" ||
+		slices.ContainsFunc(result.Sections, func(section collectors.Section) bool { return section.Kind == "http" && section.State == "present" })) {
 		outcome = "reachable"
 	}
 	if outcome != "" {
@@ -219,7 +225,7 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 		}
 	}
 	// The next claim and grant enforce the original region or egress set.
-	retry = retry && row.AttemptLimit != nil
+	retry = (retry || feedback.RequestWindowClosed && feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded") && row.AttemptLimit != nil
 	if retry {
 		previous, err := q.CountWorkNetworkAttempts(ctx, v2queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
 		if err != nil {
@@ -231,15 +237,19 @@ func recordRouteFeedback(ctx context.Context, q *v2queries.Queries, row v2querie
 		}
 		retry = previous+1 < int64(*row.AttemptLimit) && row.WindowEnd.After(now.Add(time.Duration(max(1, feedback.RetrySeconds)+3)*time.Second))
 	}
+	code := result.Code
+	if feedback.RequestWindowClosed && result.State != "succeeded" {
+		code = "request_budget_window_closed"
+	}
 	err := q.RecordNetworkRouteDiagnostic(ctx, v2queries.RecordNetworkRouteDiagnosticParams{
-		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: result.Code, Reassigned: retry,
+		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: code, Reassigned: retry,
 	})
 	return retry, err
 }
 
 func transportFailure(code, stage string) bool {
 	switch code {
-	case "transport_error", "timeout", "proxy_unavailable", "resolver_unavailable", "request_window_closed":
+	case "transport_error", "timeout", "proxy_unavailable", "resolver_unavailable", "request_window_closed", "body_timeout", "body_interrupted":
 		return true
 	case "incomplete":
 		return stage == "response_body"

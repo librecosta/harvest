@@ -42,6 +42,57 @@ func TestAssignmentDeadlineWithClockSkew(t *testing.T) {
 	}
 }
 
+func TestAdmissionCutoffDoesNotCancelAnActiveRequest(t *testing.T) {
+	profile := egress.ProfileConfig{Name: "direct-cn", Mode: egress.Direct, DirectRegion: "cn"}
+	cfg := config.V2Worker{Concurrency: 1, Egress: egress.Config{Profiles: []egress.ProfileConfig{profile}}}
+	pool := egress.NewPool(cfg.Egress)
+	defer pool.Close()
+	route := pool.Advertise(1)[0]
+	claim := protocol.Assignment{Group: "fixture", Class: collectors.WebHTTP, Requests: 2,
+		Network: egress.Plan{Paths: []egress.Advertisement{route}},
+		Policy:  protocol.Policy{Requests: 120, WindowSeconds: 60, Burst: 2, Concurrency: 1, TimeoutSeconds: 120, MaxAttempts: 2}}
+	trip := collectors.RoundTrip{Class: claim.Class, PathID: route.ID, Method: http.MethodGet, Target: "https://example.org"}
+	now := time.Now()
+	claim.RequestUntil = now.Add(500 * time.Millisecond)
+	claim.ValidUntil = now.Add(150 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	execute := func(ctx context.Context, _ collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
+		finish, err := options.Admit(ctx, trip)
+		if err != nil {
+			t.Fatalf("first request could not start: %v", err)
+		}
+		if !sleepContext(ctx, time.Until(claim.RequestUntil.Add(20*time.Millisecond))) {
+			t.Fatal("admitted request was cancelled at the quota cutoff")
+		}
+		finish(collectors.Usage{Outcome: "success", Latency: 520 * time.Millisecond})
+		if _, err := options.Admit(ctx, trip); !errors.Is(err, egress.ErrDeferred) {
+			t.Fatalf("second request unexpectedly admitted: %v", err)
+		}
+		return collectors.Result{State: "partial", Code: "network_quota_deferred", EgressRegion: "cn"}, nil
+	}
+	r := newRuntime(cfg, slog.New(slog.DiscardHandler), pool, execute)
+	r.authorizedUntil = now.Add(time.Minute)
+	key := rateKey{claim.Group, claim.Class}
+	r.rates.setup(key, claim.Policy)
+	r.rates.groups[key].tokens = 1
+	out, ok := r.collect(ctx, collectors.Request{}, claim)
+	if !ok || out.Deferred || !out.RequestWindowClosed || out.Requests != 1 || !out.RequestStarted.Before(claim.RequestUntil) ||
+		!out.RequestFinished.After(claim.RequestUntil) || out.FailureStage != "" {
+		t.Fatalf("incorrect cross-window accounting: %+v", out)
+	}
+	r.execute = func(ctx context.Context, _ collectors.Request, options collectors.NetworkOptions) (collectors.Result, error) {
+		if _, err := options.Admit(ctx, trip); !errors.Is(err, egress.ErrDeferred) {
+			t.Fatalf("expired start window unexpectedly admitted: %v", err)
+		}
+		return collectors.Result{}, nil
+	}
+	out, ok = r.collect(ctx, collectors.Request{}, claim)
+	if !ok || !out.Deferred || !out.RequestWindowClosed || out.Requests != 0 || !out.RequestStarted.IsZero() {
+		t.Fatalf("waiting consumed an attempt: %+v", out)
+	}
+}
+
 const fixtureName = "HARVEST_V2_TEST_WORKER"
 
 func TestRDAPMissingRegistryDoesNotWaitForQuota(t *testing.T) {

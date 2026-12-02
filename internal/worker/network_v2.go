@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/url"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/protocol"
 )
+
+var errLocalAdmissionDeadline = errors.Join(egress.ErrDeferred, context.DeadlineExceeded)
 
 type rateKey struct{ group, class string }
 
@@ -100,7 +103,7 @@ func (l *localRates) reserve(ctx context.Context, key rateKey, host string) (fun
 		}
 		l.mu.Unlock()
 		if deadline, ok := ctx.Deadline(); ok && now.Add(delay).After(deadline) {
-			return nil, egress.ErrDeferred
+			return nil, errLocalAdmissionDeadline
 		}
 		if !waitForNetwork(ctx, changed, delay) {
 			return nil, egress.ErrDeferred

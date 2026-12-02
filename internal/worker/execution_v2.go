@@ -22,6 +22,9 @@ type usageTotals struct {
 	cooldown     time.Duration
 	latency      time.Duration
 	failureStage string
+	started      time.Time
+	finished     time.Time
+	windowClosed bool
 }
 
 func (u *usageTotals) available(limit int) bool {
@@ -37,6 +40,9 @@ func (u *usageTotals) countIfAvailable(limit int) bool {
 		return false
 	}
 	u.requests++
+	if u.started.IsZero() {
+		u.started = time.Now().UTC()
+	}
 	return true
 }
 
@@ -44,6 +50,7 @@ func (u *usageTotals) complete(policy protocol.Policy, usage collectors.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.latency += usage.Latency
+	u.finished = time.Now().UTC()
 	if usage.FailureStage != "" {
 		u.failureStage = usage.FailureStage
 	}
@@ -66,7 +73,26 @@ func (u *usageTotals) submission(a protocol.Assignment, result collectors.Result
 		result = collectors.Result{}
 	}
 	return protocol.Submission{Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID,
-		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, FailureStage: u.failureStage, Deferred: deferred}
+		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, FailureStage: u.failureStage, Deferred: deferred,
+		RequestStarted: u.started, RequestFinished: u.finished, RequestWindowClosed: u.windowClosed}
+}
+
+func (u *usageTotals) markWindowClosed() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.windowClosed = true
+}
+
+func (u *usageTotals) markExecutionDeadline(result *collectors.Result) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.requests == 0 {
+		return
+	}
+	switch result.Code {
+	case "timeout", "body_timeout", "request_window_closed":
+		result.Code, u.failureStage = "request_window_closed", "request_deadline"
+	}
 }
 
 func (r *runtime) collect(ctx context.Context, req collectors.Request, a protocol.Assignment) (protocol.Submission, bool) {
@@ -81,6 +107,7 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 		return usage.submission(a, collectors.Result{}), ctx.Err() == nil
 	}
 	resource := rateKey{a.Group, a.Class}
+	startUntil := a.RequestUntil.Add(-authorizationMargin)
 	// Send the actual local path's diagnostic metadata and canonical region to the transport.
 	a.Network.Paths = []egress.Advertisement{sample[p]}
 	options := collectors.NetworkOptions{
@@ -90,12 +117,32 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 				trip.PathID != want.ID || trip.Class != a.Class {
 				return nil, egress.ErrDeferred
 			}
-			release, err := r.rates.reserve(ctx, resource, requestHost(trip))
+			admit := ctx
+			quotaDeadline := false
+			if !a.RequestUntil.IsZero() {
+				if !time.Now().Before(startUntil) {
+					usage.markWindowClosed()
+					return nil, egress.ErrDeferred
+				}
+				var cancel context.CancelFunc
+				admit, cancel = context.WithDeadline(ctx, startUntil)
+				defer cancel()
+				deadline, _ := admit.Deadline()
+				quotaDeadline = deadline.Equal(startUntil)
+			}
+			release, err := r.rates.reserve(admit, resource, requestHost(trip))
 			if err != nil {
+				if quotaDeadline && ctx.Err() == nil && (admit.Err() != nil || errors.Is(err, errLocalAdmissionDeadline)) {
+					usage.markWindowClosed()
+					return nil, egress.ErrDeferred
+				}
 				return nil, err
 			}
-			if ctx.Err() != nil || !r.ready() || !usage.countIfAvailable(a.Requests) {
+			if admit.Err() != nil || !r.ready() || !usage.countIfAvailable(a.Requests) {
 				release(collectors.Usage{})
+				if quotaDeadline && ctx.Err() == nil && admit.Err() != nil {
+					usage.markWindowClosed()
+				}
 				return nil, egress.ErrDeferred
 			}
 			return func(used collectors.Usage) {
@@ -116,6 +163,9 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 		result = collectors.Result{State: "failed", Code: "collector_invalid_result", EgressRegion: sample[p].Region}
 	}
 	result = closeGrantResult(a.ValidUntil, req, result)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		usage.markExecutionDeadline(&result)
+	}
 	submitted := usage.submission(a, result)
 	// A grant can end before the Work lease. Send the real observations
 	// produced before that request cutoff; the Center still fences the write.

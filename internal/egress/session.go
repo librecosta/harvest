@@ -192,7 +192,8 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.source.RDAP && (stage == RDAPBootstrap || stage == RDAPLookup) && r.URL.String() == BootstrapURL && r.Method == http.MethodGet {
 		origin = 0
 	}
-	if s.source.WebMethod != "" && s.source.webURL(r.URL, s.target.Origin) && WebRequestURI(r.URL.RequestURI()) {
+	if s.source.WebMethod != "" && (s.source.webURL(r.URL, s.target.Origin) && WebRequestURI(r.URL.RequestURI()) ||
+		r.Response != nil && r.Response.Request != nil && s.webRedirect(r.Response.Request.URL, r.URL)) {
 		origin = 0
 	}
 	if s.source.FixedPath != "" && (r.URL.EscapedPath() != s.source.FixedPath || r.Method != http.MethodGet) {
@@ -288,7 +289,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		Method: r.Method, MaxBytes: s.source.MaxBodyBytes,
 	}
 	if s.source.WebMethod != "" {
-		intent.TargetID, intent.Destination, intent.RequestURI = s.target.ID, s.target.Origin, r.URL.RequestURI()
+		intent.TargetID, intent.Destination, intent.RequestURI = s.target.ID, r.URL.Scheme+"://"+r.URL.Host, r.URL.RequestURI()
 		intent.Previous = responseRoute(r.Response).permit
 		if intent.Previous == (uuid.UUID{}) && intent.RequestURI != s.firstPath() {
 			s.pool.release(path, 0, nil, false)
@@ -359,8 +360,8 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 		WroteRequest:      func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
 	}
 	requestCtx := httptrace.WithClientTrace(wire, trace)
-	if deadline, ok := wire.Deadline(); ok {
-		requestCtx = context.WithValue(requestCtx, dialDeadlineKey{}, deadline)
+	if s.source.ContextTimeout {
+		requestCtx = context.WithValue(requestCtx, dialLifetimeKey{}, requestCtx)
 	}
 	request := r.Clone(requestCtx)
 	if s.source.SteamCatalog {
@@ -413,6 +414,9 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 					return nil, ErrTLSVerify
 				}
 			}
+			if errors.Is(wireErr, context.DeadlineExceeded) && !errors.Is(err, ErrPolicy) {
+				return nil, context.DeadlineExceeded
+			}
 			if errors.Is(err, ErrProxy) {
 				return nil, ErrProxy
 			}
@@ -438,8 +442,8 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, o
 	res.Request = r.WithContext(context.WithValue(r.Context(), responseContextKey{}, responseContext{grant.ID, path.path.Path()}))
 	var redirect string
 	if s.source.WebMethod != "" && redirectStatus(res.StatusCode) {
-		if location, err := res.Location(); err == nil && s.webRedirect(location) {
-			redirect = RedirectDigest(location.RequestURI())
+		if location, err := res.Location(); err == nil && s.webRedirect(r.URL, location) {
+			redirect = RedirectDigest(location.Scheme + "://" + location.Host + location.RequestURI())
 		}
 	}
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))

@@ -307,7 +307,7 @@ func normalize(op operation, task provider.Task, result Result) (Result, error) 
 				return Result{}, ErrResult
 			}
 			tlsAt = s.ObservedAt
-		} else if isValid {
+		} else if isValid && !(op.Capability.Capability == "web.http" && s.Kind == "html" && provider.WebHTMLPrefix(s.Data)) {
 			valid++
 			if optionalTLS && s.Kind == "http" {
 				httpAt = s.ObservedAt

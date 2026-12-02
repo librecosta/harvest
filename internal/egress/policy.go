@@ -64,24 +64,25 @@ func ProxyKind(s string) bool { return s == "http" || s == "https" || s == "sock
 // Source is fixed to compiled origins or the canonical Web Target.
 // Fixture is set only by the integration test registry.
 type Source struct {
-	Origins        []string
-	WebMethod      string // GET for Web acquisition or HEAD for HTTPS certificate evidence.
-	WebPath        string // Empty means the registered origin root.
-	Candidate      bool   // An immutable homepage Observation can authorize the first path.
-	Robots         bool   // The control plane checks current Robots policy before issuing a permit.
-	RDAP           bool
-	Steam          bool
-	SteamCatalog   bool   // Supplies a Worker-owned key only on the authorized wire request.
-	FixedPath      string // Exact fixed-source path. Redirects are disabled.
-	FixtureNetwork *FixtureNetwork
-	AllowDirect    bool
-	RequireRegion  bool
-	Replay         bool
-	ContextTimeout bool // Use the local worker's end-to-end request deadline.
-	MaxRequests    int32
-	MaxBodyBytes   int64
-	ContentTypes   []string
-	Fixture        bool
+	Origins              []string
+	WebMethod            string // GET for Web acquisition or HEAD for HTTPS certificate evidence.
+	WebPath              string // Empty means the registered origin root.
+	Candidate            bool   // An immutable homepage Observation can authorize the first path.
+	Robots               bool   // The control plane checks current Robots policy before issuing a permit.
+	RDAP                 bool
+	Steam                bool
+	SteamCatalog         bool   // Supplies a Worker-owned key only on the authorized wire request.
+	FixedPath            string // Exact fixed-source path. Redirects are disabled.
+	CanonicalWebRedirect bool   // Permit HTTPS upgrades and the exact www alias for public homepage collection.
+	FixtureNetwork       *FixtureNetwork
+	AllowDirect          bool
+	RequireRegion        bool
+	Replay               bool
+	ContextTimeout       bool // Use the local worker's end-to-end request deadline.
+	MaxRequests          int32
+	MaxBodyBytes         int64
+	ContentTypes         []string
+	Fixture              bool
 }
 
 func (s Source) Valid() bool {

@@ -34,6 +34,7 @@ type httpFacts struct {
 	Technology  []technology      `json:"technology,omitempty"`
 	Ruleset     string            `json:"ruleset_version"`
 	BodyState   string            `json:"body_state"`
+	BodyIssue   string            `json:"body_issue,omitempty"`
 }
 
 type httpEvidence struct {
@@ -81,11 +82,21 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 	}
 	if res.Request != nil {
 		value.FinalURL = safeWebURL(nil, res.Request.URL.String())
+		if res.Request.URL.Path == "" && value.FinalURL != "" {
+			value.FinalURL += "/"
+		}
 	}
 	code := webStatusCode(res.StatusCode)
+	switch res.StatusCode {
+	case http.StatusUnauthorized:
+		code = "upstream_unauthorized"
+	case http.StatusForbidden:
+		code = "upstream_forbidden"
+	}
+	htmlType := kind == "text/html" || kind == "application/xhtml+xml"
 	var body []byte
-	var bodyErr error
-	if code == "" && res.StatusCode != http.StatusNotModified {
+	if code == "" && res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent && (htmlType || kind == "") {
+		var bodyErr error
 		body, bodyErr = io.ReadAll(io.LimitReader(res.Body, webBodyLimit+1))
 		if len(body) > webBodyLimit {
 			body, bodyErr = body[:webBodyLimit], egress.ErrBudget
@@ -94,13 +105,37 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 		value.BodyState = "complete"
 		if bodyErr != nil && !errors.Is(bodyErr, io.EOF) {
 			value.Truncated, value.BodyState = true, "incomplete"
+			value.BodyIssue = bodyReadIssue(bodyErr)
+		}
+		if kind == "" {
+			htmlType = strings.HasPrefix(http.DetectContentType(body), "text/html")
 		}
 	}
-	page := webSegment(scopes[1], "not_covered", "", nil)
-	if res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent &&
-		(kind == "text/html" || kind == "application/xhtml+xml") {
-		page = parseHTTPPage(scopes[1], res, body, value.Truncated, signals)
+	page := webSegment(scopes[1], "unavailable", "", nil)
+	if code == "" {
+		switch {
+		case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone:
+			code = "source_missing"
+		case res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotModified:
+			code = "http_no_content"
+		case res.StatusCode >= 300 && res.StatusCode < 400:
+			code = "redirect_not_followed"
+		case res.StatusCode >= 400:
+			code = "upstream_unavailable"
+		case !htmlType:
+			code = "non_html"
+		default:
+			page, code = parseHTTPPage(scopes[1], res, body, value.BodyIssue, signals, task.ExternalKey)
+		}
 	}
+	if redirectErr := egress.ResponseRedirectError(res); redirectErr != nil {
+		code = webNetworkCode(redirectErr)
+		page.Evidence = code
+	}
+	if page.State == "unavailable" && page.Evidence == "" && code != "" {
+		page.Evidence = code
+	}
+	page.ObservedAt = observed.UTC()
 	httpObservation := webSegment(scopes[0], "present", "", value)
 	httpObservation.ObservedAt = observed.UTC()
 	segments := []Segment{httpObservation, page}
@@ -112,6 +147,9 @@ func acquireHTTP(ctx context.Context, task Task, client egress.Client) Result {
 		}
 	}
 	result := webResult(scopes, code, segments[:2]...)
+	if code != "" && page.State == "present" {
+		result.State, result.Code = "partial", code
+	}
 	result.Segments = segments
 	return result
 }
@@ -124,31 +162,73 @@ func matchedHTTPSResponse(task Task, res *http.Response) bool {
 	return u.Scheme == "https" && u.User == nil && u.Opaque == "" && strings.EqualFold(u.Scheme+"://"+u.Host, task.ExternalKey)
 }
 
-func parseHTTPPage(scope SegmentScope, res *http.Response, body []byte, truncated bool, signals webSignals) Segment {
-	if truncated || res.StatusCode == http.StatusPartialContent || len(body) == 0 {
-		return webSegment(scope, "unavailable", "body_incomplete", nil)
+func bodyReadIssue(err error) string {
+	switch {
+	case errors.Is(err, egress.ErrBudget):
+		return "body_limit"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "body_timeout"
+	default:
+		return "body_interrupted"
+	}
+}
+
+func parseHTTPPage(scope SegmentScope, res *http.Response, body []byte, issue string, signals webSignals, origin string) (Segment, string) {
+	fail := func(state, code string) (Segment, string) { return webSegment(scope, state, code, nil), code }
+	if res.StatusCode == http.StatusPartialContent {
+		return fail("unavailable", "body_incomplete")
+	}
+	if len(body) == 0 {
+		if issue != "" {
+			return fail("unavailable", issue)
+		}
+		return fail("invalid", "html_invalid")
 	}
 	switch strings.ToLower(strings.TrimSpace(res.Header.Get("Content-Encoding"))) {
 	case "", "identity":
 	case "gzip":
 		reader, err := gzip.NewReader(bytes.NewReader(body))
 		if err != nil {
-			return webSegment(scope, "invalid", "html_invalid", nil)
+			if issue != "" {
+				return fail("unavailable", issue)
+			}
+			return fail("invalid", "html_invalid")
 		}
 		decoded, err := io.ReadAll(io.LimitReader(reader, webBodyLimit+1))
 		_ = reader.Close()
-		if err != nil || len(decoded) > webBodyLimit {
-			return webSegment(scope, "unavailable", "body_incomplete", nil)
+		if len(decoded) > webBodyLimit {
+			decoded, issue = decoded[:webBodyLimit], "body_limit"
+		} else if err != nil && issue == "" {
+			issue = "body_interrupted"
 		}
 		body = decoded
 	default:
-		return webSegment(scope, "unavailable", "unsupported_encoding", nil)
+		return fail("unavailable", "unsupported_encoding")
 	}
-	value, err := parsePage(body, res.Header.Get("Content-Type"), res.Request.URL, signals)
+	var base *url.URL
+	if res.Request != nil {
+		base = res.Request.URL
+	}
+	value, err := parsePagePrefix(body, res.Header.Get("Content-Type"), base, signals, issue != "", true)
 	if err != nil {
-		return webSegment(scope, "invalid", "html_invalid", nil)
+		if issue != "" {
+			return fail("unavailable", issue)
+		}
+		return fail("invalid", "html_invalid")
 	}
-	return webSegment(scope, "present", "", value)
+	// A canonical redirect can yield media references for display without
+	// expanding the separately authorized asset collector's origin.
+	for i := range value.AssetCandidates {
+		value.AssetCandidates[i].Fetchable = approvedAsset(origin, value.AssetCandidates[i])
+	}
+	value.SemanticSHA256 = pageHash(value.pageFacts)
+	if value.MetadataScope == "prefix" {
+		if issue == "" {
+			issue = "html_prefix"
+		}
+		return webSegment(scope, "present", "", value), issue
+	}
+	return webSegment(scope, "present", "", value), ""
 }
 
 func redirectSummary(final *http.Response) []webRedirect {
@@ -229,13 +309,14 @@ func selectedHeaders(h http.Header) map[string]string {
 func normalizeHTTP(task Task, state string, value jsontext.Value) (jsontext.Value, jsontext.Value, error) {
 	v, err := ObservationObject[httpEvidence](value)
 	valid := err == nil && state == "present" && v.Origin == task.ExternalKey &&
-		v.Status >= 200 && v.Status <= 599 && strings.HasPrefix(v.FinalURL, task.ExternalKey+"/") &&
+		v.Status >= 200 && v.Status <= 599 &&
 		v.FinalURL == safeWebURL(nil, v.FinalURL) && len(v.Redirects) <= egress.MaxWebRedirects+1 &&
-		v.Timing == "response_headers" && v.LatencyMS >= 0 && v.LatencyMS <= 60000 &&
+		v.Timing == "response_headers" && v.LatencyMS >= 0 && v.LatencyMS <= 150000 &&
 		v.BodyBytes >= 0 && v.BodyBytes <= webBodyLimit && (v.BodySHA256 == "" || webDigest(v.BodySHA256)) &&
 		(v.BodyState == "not_read" && v.BodyBytes == 0 && v.BodySHA256 == "" ||
 			(v.BodyState == "complete" || v.BodyState == "incomplete") && webDigest(v.BodySHA256)) &&
 		v.Truncated == (v.BodyState == "incomplete") &&
+		(v.BodyIssue == "" || v.Truncated && slices.Contains([]string{"body_limit", "body_timeout", "body_interrupted"}, v.BodyIssue)) &&
 		(v.Protocol == "HTTP/1.0" || v.Protocol == "HTTP/1.1" || v.Protocol == "HTTP/2.0") &&
 		len(v.ContentType) <= 128 && validText(v.ContentType, 129) && validVantage(v.EgressKind) &&
 		(v.EgressRegion == "" || v.EgressRegion == task.Scope.EgressRegion) &&
@@ -248,12 +329,20 @@ func normalizeHTTP(task Task, state string, value jsontext.Value) (jsontext.Valu
 	for k, val := range v.Headers {
 		valid = valid && clean[k] == val
 	}
+	from, _ := url.Parse(task.ExternalKey + "/")
 	for i, r := range v.Redirects {
+		to, _ := url.Parse(r.To)
 		valid = valid && slices.Contains([]int{301, 302, 303, 307, 308}, r.Status) &&
 			(r.To == "" || r.To == safeWebURL(nil, r.To)) &&
-			(r.Followed && i < egress.MaxWebRedirects && strings.HasPrefix(r.To, task.ExternalKey+"/") ||
+			(r.Followed && i < egress.MaxWebRedirects && egress.WebCanonicalHop(from, to) ||
 				!r.Followed && i == len(v.Redirects)-1)
+		if r.Followed {
+			from = to
+		}
 	}
+	final, _ := url.Parse(v.FinalURL)
+	valid = valid && from != nil && final != nil && final.Scheme == from.Scheme && final.Host == from.Host &&
+		strings.HasPrefix(final.Path, "/")
 	semantic := struct {
 		httpFacts
 		Protocol string `json:"connection_protocol"`

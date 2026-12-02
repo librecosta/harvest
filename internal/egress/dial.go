@@ -26,28 +26,59 @@ var (
 
 type lookupIP func(context.Context, string, string) ([]netip.Addr, error)
 
-type dialDeadlineKey struct{}
+type dialLifetimeKey struct{}
 
-func checkedAddress(ctx context.Context, lookup lookupIP, address string, fixture bool) (string, error) {
+func checkedAddresses(ctx context.Context, lookup lookupIP, address string, fixture bool) ([]string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return "", ErrPolicy
+		return nil, ErrPolicy
 	}
-	if _, err := netip.ParseAddr(host); err != nil {
+	var addresses []netip.Addr
+	if ip, literalErr := netip.ParseAddr(host); literalErr == nil {
+		addresses = []netip.Addr{ip}
+	} else {
 		host += "." // Avoid search-suffix DNS resolution.
+		addresses, err = lookup(ctx, "ip", host)
 	}
-	addresses, err := lookup(ctx, "ip", host)
 	if err != nil || len(addresses) == 0 {
-		return "", errResolve
+		if errors.Is(err, ErrPolicy) {
+			return nil, err
+		}
+		return nil, errors.Join(errResolve, ctx.Err())
 	}
 	// Reject mixed public/private answers and hand only a numeric destination
 	// to the dialer or proxy. Neither can re-resolve the checked source name.
 	for _, ip := range addresses {
 		if !allowedIP(ip, fixture) {
-			return "", ErrPolicy
+			return nil, ErrPolicy
 		}
 	}
-	return net.JoinHostPort(addresses[0].Unmap().String(), port), nil
+	var primary, alternate []string
+	seen := make(map[netip.Addr]bool)
+	prefer4 := addresses[0].Unmap().Is4()
+	for _, address := range addresses {
+		ip := address.Unmap()
+		if seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		value := net.JoinHostPort(ip.String(), port)
+		if ip.Is4() == prefer4 {
+			primary = append(primary, value)
+		} else {
+			alternate = append(alternate, value)
+		}
+	}
+	out := make([]string, 0, min(6, len(seen)))
+	for i := 0; len(out) < cap(out); i++ {
+		if i < len(primary) {
+			out = append(out, primary[i])
+		}
+		if i < len(alternate) && len(out) < cap(out) {
+			out = append(out, alternate[i])
+		}
+	}
+	return out, nil
 }
 
 // FixtureNetwork is injected by the test registry, never from YAML. Address
@@ -58,9 +89,12 @@ type FixtureNetwork struct {
 	RootCAs    *x509.CertPool
 }
 
-func connect(ctx context.Context, destination string, endpoint *url.URL, fixture bool, options *FixtureNetwork) (net.Conn, error) {
+func connect(ctx context.Context, destination string, endpoint *url.URL, fixture bool, options *FixtureNetwork, routedLookup lookupIP) (net.Conn, error) {
 	dialer := &net.Dialer{KeepAlive: 20 * time.Second}
 	lookup, dialDirect := net.DefaultResolver.LookupNetIP, dialer.DialContext
+	if routedLookup != nil {
+		lookup = routedLookup
+	}
 	var roots *x509.CertPool
 	if options != nil {
 		roots = options.RootCAs
@@ -71,17 +105,47 @@ func connect(ctx context.Context, destination string, endpoint *url.URL, fixture
 			dialDirect = options.DialDirect
 		}
 	}
-	address, err := checkedAddress(ctx, lookup, destination, fixture)
+	addresses, err := checkedAddresses(ctx, lookup, destination, fixture)
 	if err != nil {
 		return nil, err
 	}
-	if endpoint == nil {
-		conn, err := dialDirect(ctx, "tcp", address)
+	return dialAddresses(ctx, addresses, func(attempt context.Context, address string) (net.Conn, error) {
+		if endpoint != nil {
+			return proxyConnect(attempt, dialer, endpoint, address, roots)
+		}
+		conn, err := dialDirect(attempt, "tcp", address)
 		if err != nil {
-			return nil, errConnect
+			return nil, errors.Join(errConnect, attempt.Err())
 		}
 		return conn, nil
+	})
+}
+
+func dialAddresses(ctx context.Context, addresses []string, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
+	last := errConnect
+	for i, address := range addresses {
+		if ctx.Err() != nil {
+			return nil, errors.Join(last, ctx.Err())
+		}
+		attempt, cancel := ctx, func() {}
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && i < len(addresses)-1 {
+			budget := time.Until(deadline) / time.Duration(min(3, len(addresses)-i))
+			attempt, cancel = context.WithTimeout(ctx, budget)
+		}
+		conn, err := dial(attempt, address)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+		if errors.Is(err, ErrPolicy) {
+			return nil, err
+		}
 	}
+	return nil, last
+}
+
+func proxyConnect(ctx context.Context, dialer *net.Dialer, endpoint *url.URL, address string, roots *x509.CertPool) (net.Conn, error) {
 	if endpoint.Scheme == "socks5" {
 		var auth *proxy.Auth
 		if endpoint.User != nil {
@@ -141,6 +205,10 @@ func (c bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 func connectTunnel(ctx context.Context, dialer *net.Dialer, endpoint *url.URL, address string, roots *x509.CertPool) (net.Conn, error) {
 	conn, err := dialProxy(ctx, dialer, endpoint, roots)
 	if err != nil {
+		var certificate *tls.CertificateVerificationError
+		if errors.As(err, &certificate) {
+			return nil, errProxyRefused
+		}
 		return nil, errConnect
 	}
 	ok := false
@@ -191,7 +259,7 @@ func connectTunnel(ctx context.Context, dialer *net.Dialer, endpoint *url.URL, a
 
 const responseHeaderLimit = 16 << 10
 
-func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *FixtureNetwork) *http.Transport {
+func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *FixtureNetwork, lookup lookupIP) *http.Transport {
 	var roots *x509.CertPool
 	if network != nil {
 		roots = network.RootCAs
@@ -203,16 +271,14 @@ func routeTransport(endpoint *url.URL, fixture, contextTimeout bool, network *Fi
 	transport := &http.Transport{
 		Protocols: protocols,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			if deadline, ok := ctx.Value(dialDeadlineKey{}).(time.Time); contextTimeout && ok {
-				// http.Transport detaches a dial from the request cancellation
-				// but preserves its values. Reapply the Work's request deadline.
-				dialCtx, cancel := context.WithDeadline(ctx, deadline)
-				defer cancel()
-				return connect(dialCtx, address, endpoint, fixture, network)
+			if lifetime, ok := ctx.Value(dialLifetimeKey{}).(context.Context); contextTimeout && ok {
+				// http.Transport detaches dials from cancellation. A V2
+				// request must still stop on the Work's deadline or revocation.
+				return connect(lifetime, address, endpoint, fixture, network, lookup)
 			}
 			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			return connect(ctx, address, endpoint, fixture, network)
+			return connect(ctx, address, endpoint, fixture, network, lookup)
 		},
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 		MaxIdleConns:    4, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 16,

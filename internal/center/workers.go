@@ -2,6 +2,7 @@ package center
 
 import (
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"slices"
 	"strings"
@@ -13,12 +14,13 @@ import (
 
 	"github.com/librecosta/harvest/internal/collection"
 	"github.com/librecosta/harvest/internal/collectors"
+	"github.com/librecosta/harvest/internal/database/v2queries"
 	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/network"
 	"github.com/librecosta/harvest/internal/protocol"
 )
 
-const workLease = 100 * time.Second
+const workLease = 150 * time.Second
 
 func workerName(c fiber.Ctx) string {
 	name, _ := c.Locals(principalKey{}).(string)
@@ -179,7 +181,7 @@ func assignment(work collection.Work, grant network.Grant) protocol.Assignment {
 	policy := grant.Policy
 	return protocol.Assignment{
 		Work: work, AllowanceID: grant.ID, Group: grant.EgressGroup, Class: grant.Class,
-		Requests: grant.Requests, ValidFrom: grant.ReservedAt, ValidUntil: grant.ExpiresAt,
+		Requests: grant.Requests, ValidFrom: grant.ReservedAt, ValidUntil: grant.ExpiresAt, RequestUntil: grant.RequestUntil,
 		Network: egress.Plan{Profile: path.Profile, Mode: path.Mode, AllowDirect: path.Kind == egress.Direct, Paths: []egress.Advertisement{path}},
 		Policy: protocol.Policy{
 			Requests: int(policy.Requests), WindowSeconds: int(policy.WindowSeconds), Burst: int(policy.Burst),
@@ -215,6 +217,8 @@ func (a *api) submit(c fiber.Ctx) error {
 func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submission) error {
 	ctx, name := c.Context(), workerName(c)
 	if submitted.Requests < 0 || submitted.RetryAfterSeconds < 0 || submitted.LatencyMillis < 0 ||
+		submitted.Requests == 0 && (!submitted.RequestStarted.IsZero() || !submitted.RequestFinished.IsZero()) ||
+		!submitted.RequestFinished.IsZero() && (submitted.RequestStarted.IsZero() || submitted.RequestFinished.Before(submitted.RequestStarted)) ||
 		submitted.Deferred && (submitted.Requests != 0 || submitted.Result.State != "" || len(submitted.Result.Sections) != 0) {
 		return network.ErrInvalid
 	}
@@ -243,22 +247,36 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 	if submitted.Requests > grant.Requests {
 		return network.ErrInvalid
 	}
+	if !submitted.RequestStarted.IsZero() && !submitted.RequestStarted.Before(grant.RequestUntil) {
+		return network.ErrInvalid
+	}
 	if submitted.Requests == 0 && !submitted.Deferred &&
 		(submitted.RetryAfterSeconds != 0 || submitted.LatencyMillis != 0 ||
 			!protocol.TerminalWithoutRequest(grant.Class, submitted.Result)) {
 		return network.ErrInvalid
 	}
+	diagnostics, err := json.Marshal(submissionDiagnostic(submitted))
+	if err != nil {
+		return network.ErrInvalid
+	}
 	settle := func(tx pgx.Tx) error {
 		_, err := a.network.Settle(ctx, tx, network.SettleInput{
 			ID: grant.ID, Worker: name, Boot: boot, Used: submitted.Requests, Unused: grant.Requests - submitted.Requests,
-			RetryAfterSeconds: submitted.RetryAfterSeconds, LatencyMillis: submitted.LatencyMillis,
+			RetryAfterSeconds: submitted.RetryAfterSeconds, LatencyMillis: submitted.LatencyMillis, Diagnostics: diagnostics,
 		})
 		return err
 	}
 	if submitted.Deferred {
 		return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
-			if err := a.collection.DeferWork(ctx, tx, name, lease); err != nil {
+			if err := a.collection.DeferWork(ctx, tx, name, lease, submitted.RequestWindowClosed); err != nil {
 				return err
+			}
+			if submitted.RequestWindowClosed {
+				if err := v2queries.New(tx).RecordNetworkRouteDiagnostic(ctx, v2queries.RecordNetworkRouteDiagnosticParams{
+					ID: grant.ID, ResultCode: "request_budget_window_closed", Reassigned: true,
+				}); err != nil {
+					return err
+				}
 			}
 			return settle(tx)
 		})
@@ -268,7 +286,7 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 	}
 	_, err = a.collection.SubmitRouted(ctx, name, grant.Region, grant.EgressGroup, lease, submitted.Result, collection.RouteFeedback{
 		GrantID: grant.ID, Used: submitted.Requests, RetryAfter: submitted.RetryAfterSeconds, RetrySeconds: grant.Policy.RetrySeconds,
-		LatencyMillis: submitted.LatencyMillis, FailureStage: submitted.FailureStage,
+		LatencyMillis: submitted.LatencyMillis, FailureStage: submitted.FailureStage, RequestWindowClosed: submitted.RequestWindowClosed,
 	}, settle)
 	return err
 }

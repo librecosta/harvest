@@ -110,13 +110,14 @@ SELECT coalesce(sum(slots), 0)::bigint FROM harvest_v2.network_grants
 WHERE node_id = $1 AND settled_at IS NULL AND expires_at > sqlc.arg(as_of)::timestamptz;
 
 -- name: NetworkGroupUsage :one
-SELECT coalesce(sum(requests - coalesce(unused, 0)), 0)::bigint AS booked,
+SELECT coalesce(sum(requests - coalesce(unused, 0)) FILTER (WHERE reserved_at >= sqlc.arg(window_start)::timestamptz), 0)::bigint AS booked,
     coalesce(sum(slots) FILTER (WHERE settled_at IS NULL AND expires_at > sqlc.arg(as_of)::timestamptz), 0)::bigint AS active
-FROM harvest_v2.network_grants WHERE egress_group = $1 AND class = $2 AND expires_at > sqlc.arg(window_start)::timestamptz;
+FROM harvest_v2.network_grants WHERE egress_group = $1 AND class = $2 AND
+    (reserved_at >= sqlc.arg(window_start)::timestamptz OR settled_at IS NULL AND expires_at > sqlc.arg(as_of)::timestamptz);
 
 -- name: NetworkAccountUsage :one
 SELECT coalesce(sum(requests - coalesce(unused, 0)), 0)::bigint FROM harvest_v2.network_grants
-WHERE account_id = $1 AND expires_at > sqlc.arg(window_start)::timestamptz;
+WHERE account_id = $1 AND reserved_at >= sqlc.arg(window_start)::timestamptz;
 
 -- name: NetworkAverageLatency :one
 SELECT coalesce(sum(latency_millis) / nullif(sum(used), 0), 0)::bigint FROM harvest_v2.network_grants
@@ -124,8 +125,8 @@ WHERE egress_group = $1 AND class = $2 AND settled_at > sqlc.arg(after)::timesta
 
 -- name: CreateNetworkGrant :one
 INSERT INTO harvest_v2.network_grants (id, work_id, lease_id, generation, worker_id, boot_id, node_id, region,
-    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *;
+    egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set, request_until)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *;
 
 -- name: GetNetworkGrant :one
 SELECT * FROM harvest_v2.network_grants WHERE id = $1;
@@ -134,7 +135,8 @@ SELECT * FROM harvest_v2.network_grants WHERE id = $1;
 SELECT * FROM harvest_v2.network_grants WHERE id = $1 FOR UPDATE;
 
 -- name: FinishNetworkGrant :one
-UPDATE harvest_v2.network_grants SET settled_at = clock_timestamp(), used = $2, unused = $3, retry_after_seconds = $4, latency_millis = $5
+UPDATE harvest_v2.network_grants SET settled_at = clock_timestamp(), used = $2, unused = $3, retry_after_seconds = $4, latency_millis = $5,
+    diagnostics = $6
 WHERE id = $1 AND settled_at IS NULL RETURNING *;
 
 -- name: ListLiveNetworkNodes :many

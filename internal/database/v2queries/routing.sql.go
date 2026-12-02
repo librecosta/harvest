@@ -35,7 +35,14 @@ SELECT EXISTS (
     JOIN harvest_v2.result_contents payload ON (payload.provider,payload.content_hash)=(evidence.provider,evidence.content_hash)
     WHERE run.id=$2 AND run.plan_id IS NOT NULL
       AND evidence.observed_at>=run.window_start AND evidence.observed_at<run.window_end
-      AND payload.data->>'body_state'='complete' AND payload.data->>'status' ~ '^2[0-9][0-9]$'
+      AND payload.data->>'status' ~ '^2[0-9][0-9]$'
+      AND EXISTS (
+        SELECT FROM harvest_v2.current_results page
+        JOIN harvest_v2.result_contents html ON (html.provider,html.content_hash)=(page.provider,page.content_hash)
+        WHERE page.provider='web' AND page.source_key=evidence.source_key AND page.section='html'
+          AND page.egress_region=evidence.egress_region AND page.egress_group=evidence.egress_group
+          AND page.observed_at=evidence.observed_at AND html.data->>'metadata_scope' IS DISTINCT FROM 'prefix'
+      )
       AND ($3::boolean OR (upper(evidence.egress_region)=$4::text
         AND evidence.egress_group=$5::text))
 )
@@ -238,7 +245,7 @@ func (q *Queries) RunCapacityRoutes(ctx context.Context, arg RunCapacityRoutesPa
 
 const runRouteDiagnostics = `-- name: RunRouteDiagnostics :many
 WITH attempts AS (
- SELECT n.id, n.work_id, n.lease_id, n.generation, n.worker_id, n.boot_id, n.node_id, n.region, n.egress_group, n.class, n.account_id, n.requests, n.slots, n.policy, n.advertisement, n.reserved_at, n.expires_at, n.settled_at, n.used, n.unused, n.retry_after_seconds, n.latency_millis, n.egress_set, n.failure_stage, n.result_code, n.reassigned,lag(n.worker_id) OVER previous AS prior_worker,lag(n.egress_group) OVER previous AS prior_group
+ SELECT n.id, n.work_id, n.lease_id, n.generation, n.worker_id, n.boot_id, n.node_id, n.region, n.egress_group, n.class, n.account_id, n.requests, n.slots, n.policy, n.advertisement, n.reserved_at, n.expires_at, n.settled_at, n.used, n.unused, n.retry_after_seconds, n.latency_millis, n.egress_set, n.failure_stage, n.result_code, n.reassigned, n.request_until, n.diagnostics,lag(n.worker_id) OVER previous AS prior_worker,lag(n.egress_group) OVER previous AS prior_group
  FROM harvest_v2.run_items i JOIN harvest_v2.network_grants n ON n.work_id=coalesce(i.shared_work_id,i.id)
  WHERE i.run_id=$1
  WINDOW previous AS (PARTITION BY n.work_id ORDER BY n.generation)

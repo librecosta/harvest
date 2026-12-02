@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestCheckedAddress(t *testing.T) {
 			lookup := func(context.Context, string, string) ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr(public), netip.MustParseAddr(value)}, nil
 			}
-			if _, err := checkedAddress(t.Context(), lookup, "allowed.example:443", false); !errors.Is(err, ErrPolicy) {
+			if _, err := checkedAddresses(t.Context(), lookup, "allowed.example:443", false); !errors.Is(err, ErrPolicy) {
 				t.Fatalf("mixed DNS result admitted: %v", err)
 			}
 		})
@@ -33,8 +34,86 @@ func TestCheckedAddress(t *testing.T) {
 	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr(public)}, nil
 	}
-	if dest, err := checkedAddress(t.Context(), lookup, "allowed.example:443", false); err != nil || dest != public+":443" {
+	if dest, err := checkedAddresses(t.Context(), lookup, "allowed.example:443", false); err != nil || len(dest) != 1 || dest[0] != public+":443" {
 		t.Fatalf("verified address was not pinned: %q %v", dest, err)
+	}
+}
+
+func TestAddressFallbackStaysWithinSharedDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{
+			netip.MustParseAddr("2606:4700::1"), netip.MustParseAddr("2606:4700::2"), netip.MustParseAddr("93.184.215.14"),
+		}, nil
+	}
+	candidates, err := checkedAddresses(ctx, lookup, "www.example.com:443", false)
+	if err != nil || !slices.Equal(candidates, []string{"[2606:4700::1]:443", "93.184.215.14:443", "[2606:4700::2]:443"}) {
+		t.Fatalf("dual-stack candidates = %v, %v", candidates, err)
+	}
+	attempted := 0
+	conn, err := dialAddresses(ctx, candidates, func(attempt context.Context, address string) (net.Conn, error) {
+		attempted++
+		if address == candidates[0] {
+			<-attempt.Done()
+			return nil, attempt.Err()
+		}
+		local, other := net.Pipe()
+		other.Close()
+		return local, nil
+	})
+	if err != nil || attempted != 2 {
+		t.Fatalf("fallback attempts = %d, %v", attempted, err)
+	}
+	conn.Close()
+	attempted = 0
+	_, err = dialAddresses(ctx, candidates, func(context.Context, string) (net.Conn, error) {
+		attempted++
+		return nil, ErrPolicy
+	})
+	if attempted != 1 || !errors.Is(err, ErrPolicy) {
+		t.Fatalf("explicit denial retried: %d, %v", attempted, err)
+	}
+}
+
+func TestCancelledWorkStopsDetachedHTTPDial(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	fixture := &FixtureNetwork{
+		Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		},
+		DialDirect: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		},
+	}
+	transport := routeTransport(nil, false, true, fixture, nil)
+	defer transport.CloseIdleConnections()
+	deadline, cancelDeadline := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelDeadline()
+	wire, cancel := context.WithCancel(deadline)
+	defer cancel()
+	req, err := http.NewRequestWithContext(context.WithValue(wire, dialLifetimeKey{}, wire), "GET", "https://example.org", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := transport.RoundTrip(req); done <- err }()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		t.Fatal("dial did not start")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("round trip did not observe cancellation: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("dial continued after the Work was cancelled")
 	}
 }
 
@@ -68,7 +147,7 @@ func TestHTTPSConnectProxy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	dial := &net.Dialer{}
-	if conn, err := connectTunnel(ctx, dial, proxy, dest, x509.NewCertPool()); !errors.Is(err, errConnect) {
+	if conn, err := connectTunnel(ctx, dial, proxy, dest, x509.NewCertPool()); !errors.Is(err, ErrPolicy) {
 		if conn != nil {
 			conn.Close()
 		}

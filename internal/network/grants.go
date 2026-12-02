@@ -47,6 +47,7 @@ type Grant struct {
 	Advertisement     egress.Advertisement `json:"advertisement"`
 	ReservedAt        time.Time            `json:"reserved_at"`
 	ExpiresAt         time.Time            `json:"expires_at"`
+	RequestUntil      time.Time            `json:"request_until"`
 	SettledAt         *time.Time           `json:"settled_at,omitempty"`
 	Used              *int32               `json:"used,omitempty"`
 	Unused            *int32               `json:"unused,omitempty"`
@@ -60,6 +61,10 @@ func grantModel(row v2queries.HarvestV2NetworkGrant) (Grant, error) {
 		Class: row.Class, Requests: int(row.Requests), Slots: int(row.Slots), ReservedAt: row.ReservedAt, ExpiresAt: row.ExpiresAt,
 		SettledAt: row.SettledAt, Used: row.Used, Unused: row.Unused, RetryAfterSeconds: row.RetryAfterSeconds, LatencyMillis: row.LatencyMillis}
 	err := errors.Join(json.Unmarshal(row.Policy, &grant.Policy), json.Unmarshal(row.Advertisement, &grant.Advertisement))
+	grant.RequestUntil = row.ExpiresAt
+	if row.RequestUntil != nil {
+		grant.RequestUntil = *row.RequestUntil
+	}
 	return grant, err
 }
 
@@ -145,7 +150,10 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 		return Grant{}, ErrBudget
 	}
 	start, end := fixedWindow(now, policy.WindowSeconds)
-	expires := earlier(end, work.WindowEnd, *work.LeaseUntil, *worker.OnlineUntil, group.ExpiresAt, input.ExpiresAt)
+	// Book starts against the current quota windows, while active slots and
+	// observations stay fenced by the Work deadline and live heartbeats.
+	expires := earlier(work.WindowEnd, *work.LeaseUntil, input.ExpiresAt)
+	requestUntil := earlier(end, expires)
 	if err := verifySlots(ctx, q, input, worker, node, ad, now); err != nil {
 		return Grant{}, err
 	}
@@ -158,12 +166,12 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 		return Grant{}, ErrBudget
 	}
 	if policy.AccountID != nil {
-		expires, err = accountLimit(ctx, q, account, now, expires, input.Requests)
+		requestUntil, err = accountLimit(ctx, q, account, now, requestUntil, input.Requests)
 		if err != nil {
 			return Grant{}, err
 		}
 	}
-	if expires.Sub(now) < 3*time.Second {
+	if !requestUntil.After(now) || expires.Sub(now) < time.Second {
 		return Grant{}, ErrUnavailable
 	}
 	if err := q.InitWorkAttemptLimit(ctx, v2queries.InitWorkAttemptLimitParams{ID: work.ID, AttemptLimit: &policy.MaxAttempts}); err != nil {
@@ -180,7 +188,7 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	row, err := q.CreateNetworkGrant(ctx, v2queries.CreateNetworkGrantParams{ID: input.ID, WorkID: input.WorkID, LeaseID: input.LeaseID,
 		Generation: input.Generation, WorkerID: input.Worker, BootID: input.Boot, NodeID: node.ID, Region: node.Region, EgressSet: node.EgressSet,
 		EgressGroup: node.EgressGroup, Class: input.Class, AccountID: policy.AccountID, Requests: int32(input.Requests), Slots: int32(input.Slots),
-		Policy: policyJSON, Advertisement: adJSON, ReservedAt: now, ExpiresAt: expires})
+		Policy: policyJSON, Advertisement: adJSON, ReservedAt: now, ExpiresAt: expires, RequestUntil: &requestUntil})
 	if err != nil {
 		return Grant{}, classify(err)
 	}
@@ -283,6 +291,7 @@ type SettleInput struct {
 	Unused            int       `json:"unused,omitempty"`
 	RetryAfterSeconds int       `json:"retry_after_seconds,omitempty"`
 	LatencyMillis     int64     `json:"latency_millis,omitempty"`
+	Diagnostics       []byte    `json:"-"`
 }
 
 // Settle permanently closes a grant. An explicit unused count is refundable
@@ -317,8 +326,12 @@ func (s *Service) Settle(ctx context.Context, tx pgx.Tx, input SettleInput) (Gra
 			return Grant{}, err
 		}
 	}
+	diagnostics := input.Diagnostics
+	if len(diagnostics) == 0 {
+		diagnostics = []byte("{}")
+	}
 	row, err = q.FinishNetworkGrant(ctx, v2queries.FinishNetworkGrantParams{ID: row.ID, Used: &used, Unused: &unused,
-		RetryAfterSeconds: &retry, LatencyMillis: &input.LatencyMillis})
+		RetryAfterSeconds: &retry, LatencyMillis: &input.LatencyMillis, Diagnostics: diagnostics})
 	if err != nil {
 		return Grant{}, err
 	}
