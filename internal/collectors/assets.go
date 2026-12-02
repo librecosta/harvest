@@ -14,23 +14,24 @@ var assetKinds = [...]string{"icon", "manifest"}
 // runAssets derives one eligible icon and one eligible manifest from bounded
 // same-origin homepage discovery. The icon may fall back to /favicon.ico;
 // there is no conventional path for a manifest.
-func runAssets(task provider.Task, execute func(operation, provider.Task) (Result, error)) (Result, error) {
-	httpOp := operations["web.http"]
-	httpTask := task
-	httpTask.Offer, httpTask.Params = httpOp.Offer, jsontext.Value("{}")
-	home, err := execute(httpOp, httpTask)
-	if err != nil {
-		return Result{}, err
-	}
-	switch home.Code {
-	case "network_quota_deferred", "network_budget_exhausted", "upstream_throttled", "upstream_auth":
-		return unavailableAssets(home.Code), nil
-	}
-	var html jsontext.Value
-	for _, s := range home.Sections {
-		if s.Kind == "html" && s.State == "present" {
-			html = s.Data
-			break
+func runAssets(task provider.Task, html jsontext.Value, execute func(operation, provider.Task) (Result, error)) (Result, error) {
+	if len(html) == 0 {
+		httpOp := operations["web.http"]
+		httpTask := task
+		httpTask.Offer, httpTask.Params = httpOp.Offer, jsontext.Value("{}")
+		home, err := execute(httpOp, httpTask)
+		if err != nil {
+			return Result{}, err
+		}
+		switch home.Code {
+		case "network_quota_deferred", "network_budget_exhausted", "upstream_throttled", "upstream_auth":
+			return unavailableAssets(home.Code), nil
+		}
+		for _, s := range home.Sections {
+			if s.Kind == "html" && s.State == "present" {
+				html = s.Data
+				break
+			}
 		}
 	}
 	op := operations["web.assets"]
@@ -109,6 +110,9 @@ func setAssetStatus(out *Result) {
 }
 
 func normalizeAssets(op operation, task provider.Task, result Result) (Result, error) {
+	if len(result.Sections) == 0 && result.State == "failed" && result.Code == "request_window_closed" {
+		return result, nil
+	}
 	if len(result.Sections) != len(assetKinds) {
 		return Result{}, ErrResult
 	}

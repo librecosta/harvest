@@ -24,12 +24,25 @@ type HarvestV2CollectionPlan struct {
 	UpdatedAt    time.Time
 }
 
+type HarvestV2CollectionRequest struct {
+	ID              uuid.UUID
+	ProductSourceID uuid.UUID
+	Execution       string
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+}
+
+type HarvestV2CollectionRequestRun struct {
+	RequestID uuid.UUID
+	RunID     uuid.UUID
+}
+
 type HarvestV2CollectionRun struct {
 	ID               uuid.UUID
-	PlanID           uuid.UUID
+	PlanID           *uuid.UUID
 	Provider         string
 	Kind             string
-	PlanRevision     int64
+	PlanRevision     *int64
 	Scopes           []byte
 	SlotAt           *time.Time
 	WindowStart      time.Time
@@ -48,6 +61,7 @@ type HarvestV2CollectionRun struct {
 	FinishedAt       *time.Time
 	CatalogContinues bool
 	PartialCount     int64
+	Execution        string
 }
 
 type HarvestV2CurrentResult struct {
@@ -213,6 +227,8 @@ type HarvestV2RunItem struct {
 	Attempts           int32
 	PriorSuccessAt     *time.Time
 	Params             []byte
+	SharedWorkID       *uuid.UUID
+	RequestedAt        *time.Time
 }
 
 type HarvestV2RunSource struct {

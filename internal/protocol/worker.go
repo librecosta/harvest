@@ -54,6 +54,7 @@ type Assignment struct {
 	Group       string          `json:"group"`
 	Class       string          `json:"class"`
 	Requests    int             `json:"requests"`
+	ValidFrom   time.Time       `json:"valid_from,omitzero"`
 	ValidUntil  time.Time       `json:"valid_until"`
 	Policy      Policy          `json:"policy"`
 }

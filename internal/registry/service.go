@@ -200,22 +200,53 @@ func (s *Service) sync(ctx context.Context, name string) error {
 		return err
 	}
 	for _, source := range rows {
-		keys, outcome := s.fetch(ctx, source)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if outcome != syncOK {
-			err = s.db.RecordProductSourceSyncFailure(ctx, q.RecordProductSourceSyncFailureParams{
-				ID: source.ID, Revision: source.Revision, SyncVersion: source.SyncVersion, Result: outcome,
-			})
-		} else {
-			err = s.replaceMembers(ctx, source, keys)
-		}
-		if err != nil {
+		if _, err := s.syncRegistration(ctx, source); err != nil && !errors.Is(err, errSyncSuperseded) {
 			return fmt.Errorf("record product source %s sync: %w", source.ID, err)
 		}
 	}
 	return nil
+}
+
+var (
+	ErrSourceSync     = errors.New("product inventory sync failed")
+	errSyncSuperseded = errors.New("product inventory sync superseded")
+)
+
+func (s *Service) SyncSource(ctx context.Context, id uuid.UUID) error {
+	for range 3 {
+		source, err := s.db.GetProductSource(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !source.Enabled || source.RevokedAt != nil {
+			return ErrNotFound
+		}
+		outcome, err := s.syncRegistration(ctx, source)
+		if errors.Is(err, errSyncSuperseded) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if outcome != syncOK {
+			return fmt.Errorf("%w: %s", ErrSourceSync, outcome)
+		}
+		return nil
+	}
+	return ErrSourceSync
+}
+
+func (s *Service) syncRegistration(ctx context.Context, source q.HarvestV2ProductSource) (string, error) {
+	keys, outcome := s.fetch(ctx, source)
+	if err := ctx.Err(); err != nil {
+		return outcome, err
+	}
+	if outcome == syncOK {
+		return outcome, s.replaceMembers(ctx, source, keys)
+	}
+	return outcome, s.db.RecordProductSourceSyncFailure(ctx, q.RecordProductSourceSyncFailureParams{
+		ID: source.ID, Revision: source.Revision, SyncVersion: source.SyncVersion, Result: outcome,
+	})
 }
 
 func (s *Service) fetch(ctx context.Context, source q.HarvestV2ProductSource) ([]string, string) {
@@ -234,13 +265,13 @@ func (s *Service) replaceMembers(ctx context.Context, source q.HarvestV2ProductS
 		db := s.db.WithTx(tx)
 		current, err := db.LockProductSourceForSync(ctx, source.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // the registration was paused or revoked during HTTP
+			return errSyncSuperseded
 		}
 		if err != nil {
 			return err
 		}
 		if current.Revision != source.Revision || current.SyncVersion != source.SyncVersion {
-			return nil // a management write or another sync superseded this request
+			return errSyncSuperseded
 		}
 		removed, err := db.RemoveMissingSourceMembers(ctx, q.RemoveMissingSourceMembersParams{SourceID: source.ID, Keys: keys})
 		if err != nil {

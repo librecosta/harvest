@@ -131,10 +131,11 @@ type Plan struct {
 
 type Run struct {
 	ID             uuid.UUID  `json:"id"`
-	PlanID         uuid.UUID  `json:"plan_id"`
+	PlanID         *uuid.UUID `json:"plan_id,omitempty"`
 	Provider       string     `json:"provider"`
 	Kind           string     `json:"kind"`
-	PlanRevision   int64      `json:"plan_revision"`
+	PlanRevision   *int64     `json:"plan_revision,omitempty"`
+	Execution      string     `json:"execution"`
 	Scopes         []Scope    `json:"scopes"`
 	SlotAt         *time.Time `json:"slot_at,omitempty"`
 	WindowStart    time.Time  `json:"window_start"`
@@ -167,6 +168,7 @@ type Work struct {
 	CanonicalSourceKey string         `json:"canonical_source_key"`
 	Scope              Scope          `json:"scope"`
 	Params             jsontext.Value `json:"params,omitzero"`
+	AssetPage          jsontext.Value `json:"asset_page,omitzero"`
 	WindowStart        time.Time      `json:"window_start"`
 	WindowEnd          time.Time      `json:"window_end"`
 	LeaseUntil         time.Time      `json:"lease_until"`

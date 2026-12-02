@@ -38,11 +38,12 @@ type Scope struct {
 }
 
 type Request struct {
-	Provider string         `json:"provider"`
-	Kind     string         `json:"kind"`
-	Key      string         `json:"key"`
-	Scope    Scope          `json:"scope"`
-	Params   jsontext.Value `json:"params,omitzero"`
+	Provider  string         `json:"provider"`
+	Kind      string         `json:"kind"`
+	Key       string         `json:"key"`
+	Scope     Scope          `json:"scope"`
+	Params    jsontext.Value `json:"params,omitzero"`
+	AssetPage jsontext.Value `json:"asset_page,omitzero"`
 }
 
 type Result struct {
@@ -120,7 +121,11 @@ func MaxRequests(request Request) int {
 	if request.Kind == "web.dns" {
 		return len(op.Observation.Scopes(task))
 	}
-	return compiledRequestLimit(op)
+	limit := compiledRequestLimit(op)
+	if request.Kind == "web.assets" && len(request.AssetPage) > 0 {
+		limit -= int(operations["web.http"].Network.MaxRequests)
+	}
+	return limit
 }
 
 // MaxRequestsForKind is the upper bound for default Plan Work before source materialization.
@@ -216,7 +221,7 @@ func Collect(ctx context.Context, req Request, client egress.Client) (Result, er
 	ctx, cancel := context.WithTimeout(ctx, op.Timeout)
 	defer cancel()
 	if req.Kind == "web.assets" {
-		return runAssets(task, func(op operation, task provider.Task) (Result, error) { return collect(ctx, op, task, client) })
+		return runAssets(task, req.AssetPage, func(op operation, task provider.Task) (Result, error) { return collect(ctx, op, task, client) })
 	}
 	return collect(ctx, op, task, client)
 }

@@ -2,6 +2,7 @@ package collection
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"strings"
@@ -15,6 +16,9 @@ import (
 // Tick closes expired windows, advances due plans, and prepares new Runs. It can be retried after a restart.
 func (s *Service) Tick(ctx context.Context) error {
 	if err := s.q.CancelRevokedCollectionWork(ctx); err != nil {
+		return err
+	}
+	if err := s.q.ResolveSharedCollectionWork(ctx); err != nil {
 		return err
 	}
 	ids, err := s.q.NextCollectionSweep(ctx)
@@ -104,6 +108,9 @@ func (s *Service) materialize(ctx context.Context, id uuid.UUID) error {
 		if err := q.FreezeCollectionSources(ctx, v2queries.FreezeCollectionSourcesParams{RunID: id, Provider: run.Provider, Kind: run.Kind}); err != nil {
 			return err
 		}
+		if err := q.LockCollectionWorkIdentity(ctx, run.Kind); err != nil {
+			return err
+		}
 		var last string
 		var sources int64
 		for {
@@ -119,6 +126,9 @@ func (s *Service) materialize(ctx context.Context, id uuid.UUID) error {
 			}
 			sources += int64(len(page))
 			last = page[len(page)-1]
+		}
+		if err := shareWork(ctx, q, id, false, false); err != nil {
+			return err
 		}
 		if err := q.StartCollectionRun(ctx, v2queries.StartCollectionRunParams{ID: id, SourceCount: sources, WorkCount: sources * int64(len(scopes))}); err != nil {
 			return err
@@ -257,9 +267,10 @@ func (s *Service) Renew(ctx context.Context, worker string, tokens []LeaseToken,
 // DeferWork releases work without recording a network attempt. A replay after
 // settlement may find the work already pending, expired, or leased again.
 func (s *Service) DeferWork(ctx context.Context, tx pgx.Tx, worker string, token LeaseToken) error {
+	reason := "waiting_budget_or_node"
 	_, err := s.q.WithTx(tx).CompleteCollectionWork(ctx, v2queries.CompleteCollectionWorkParams{
 		ID: token.ID, LeaseID: token.LeaseID, LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration,
-		NextState: "pending", RetrySeconds: 1, Attempts: 0,
+		NextState: "pending", RetrySeconds: 1, Attempts: 0, Reason: &reason,
 	})
 	return err
 }
@@ -288,4 +299,21 @@ func (s *Service) ReuseTLS(ctx context.Context, tx pgx.Tx, worker, region, group
 		NextState: "completed", Reason: &reason,
 	})
 	return count == 1, err
+}
+
+func (s *Service) MarkBudgetWait(ctx context.Context, work uuid.UUID) error {
+	return s.q.MarkCollectionBudgetWait(ctx, work)
+}
+
+func (s *Service) AssetPage(ctx context.Context, tx pgx.Tx, work Work, group, region string) (jsontext.Value, error) {
+	if work.Kind != "web.assets" || len(work.Params) == 0 {
+		return nil, nil
+	}
+	data, err := s.q.WithTx(tx).CurrentCollectionAssetPage(ctx, v2queries.CurrentCollectionAssetPageParams{
+		SourceKey: work.CanonicalSourceKey, EgressGroup: group, EgressRegion: region,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return data, err
 }

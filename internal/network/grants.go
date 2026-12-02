@@ -141,9 +141,6 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 	}
 	start, end := fixedWindow(now, policy.WindowSeconds)
 	expires := earlier(end, work.WindowEnd, *work.LeaseUntil, *worker.OnlineUntil, group.ExpiresAt, input.ExpiresAt)
-	if !expires.After(now) {
-		return Grant{}, ErrUnavailable
-	}
 	if err := verifySlots(ctx, q, input, worker, node, ad, now); err != nil {
 		return Grant{}, err
 	}
@@ -160,6 +157,9 @@ func (s *Service) Reserve(ctx context.Context, tx pgx.Tx, input ReserveInput) (G
 		if err != nil {
 			return Grant{}, err
 		}
+	}
+	if expires.Sub(now) < 3*time.Second {
+		return Grant{}, ErrUnavailable
 	}
 	policyJSON, err := json.Marshal(policyModel(policy))
 	if err != nil {

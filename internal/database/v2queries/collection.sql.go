@@ -13,7 +13,7 @@ import (
 )
 
 const activeCollectionRun = `-- name: ActiveCollectionRun :one
-SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count FROM harvest_v2.collection_runs WHERE plan_id = $1 AND state <> 'finished'
+SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution FROM harvest_v2.collection_runs WHERE plan_id = $1::uuid AND state <> 'finished'
 `
 
 func (q *Queries) ActiveCollectionRun(ctx context.Context, planID uuid.UUID) (HarvestV2CollectionRun, error) {
@@ -43,6 +43,7 @@ func (q *Queries) ActiveCollectionRun(ctx context.Context, planID uuid.UUID) (Ha
 		&i.FinishedAt,
 		&i.CatalogContinues,
 		&i.PartialCount,
+		&i.Execution,
 	)
 	return i, err
 }
@@ -81,19 +82,19 @@ const claimCollectionWork = `-- name: ClaimCollectionWork :many
 WITH candidates AS (
     SELECT i.id FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
     WHERE i.run_id = $4::uuid AND r.state = 'running' AND r.window_end > clock_timestamp()
-        AND i.available_at <= clock_timestamp()
+        AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY($5::text[]))
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
-    ORDER BY i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT $6::integer FOR UPDATE OF i SKIP LOCKED
+    ORDER BY (i.requested_at IS NULL AND i.available_at > clock_timestamp() - interval '2 minutes'), i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT $6::integer FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = $1::uuid, lease_owner = $2::text,
     lease_generation = i.lease_generation + 1,
     lease_until = least(clock_timestamp() + $3::integer * interval '1 second', r.window_end + interval '30 seconds'),
-    started_at = clock_timestamp()
+    started_at = clock_timestamp(), reason = NULL
 FROM candidates c, harvest_v2.collection_runs r WHERE i.id = c.id AND i.run_id = r.id
-RETURNING i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.params
+RETURNING i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.params, i.shared_work_id, i.requested_at
 `
 
 type ClaimCollectionWorkParams struct {
@@ -139,6 +140,8 @@ func (q *Queries) ClaimCollectionWork(ctx context.Context, arg ClaimCollectionWo
 			&i.Attempts,
 			&i.PriorSuccessAt,
 			&i.Params,
+			&i.SharedWorkID,
+			&i.RequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -162,7 +165,7 @@ func (q *Queries) CollectionClock(ctx context.Context) (time.Time, error) {
 }
 
 const collectionRunAtSlot = `-- name: CollectionRunAtSlot :one
-SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count FROM harvest_v2.collection_runs WHERE plan_id = $1 AND slot_at = $2
+SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution FROM harvest_v2.collection_runs WHERE plan_id = $1::uuid AND slot_at = $2::timestamptz
 `
 
 type CollectionRunAtSlotParams struct {
@@ -197,6 +200,7 @@ func (q *Queries) CollectionRunAtSlot(ctx context.Context, arg CollectionRunAtSl
 		&i.FinishedAt,
 		&i.CatalogContinues,
 		&i.PartialCount,
+		&i.Execution,
 	)
 	return i, err
 }
@@ -401,20 +405,21 @@ func (q *Queries) CreateCollectionPlan(ctx context.Context, arg CreateCollection
 }
 
 const createCollectionRun = `-- name: CreateCollectionRun :one
-INSERT INTO harvest_v2.collection_runs (id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count
+INSERT INTO harvest_v2.collection_runs (id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, execution)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution
 `
 
 type CreateCollectionRunParams struct {
 	ID           uuid.UUID
-	PlanID       uuid.UUID
+	PlanID       *uuid.UUID
 	Provider     string
 	Kind         string
-	PlanRevision int64
+	PlanRevision *int64
 	Scopes       []byte
 	SlotAt       *time.Time
 	WindowStart  time.Time
 	WindowEnd    time.Time
+	Execution    string
 }
 
 func (q *Queries) CreateCollectionRun(ctx context.Context, arg CreateCollectionRunParams) (HarvestV2CollectionRun, error) {
@@ -428,6 +433,7 @@ func (q *Queries) CreateCollectionRun(ctx context.Context, arg CreateCollectionR
 		arg.SlotAt,
 		arg.WindowStart,
 		arg.WindowEnd,
+		arg.Execution,
 	)
 	var i HarvestV2CollectionRun
 	err := row.Scan(
@@ -454,6 +460,7 @@ func (q *Queries) CreateCollectionRun(ctx context.Context, arg CreateCollectionR
 		&i.FinishedAt,
 		&i.CatalogContinues,
 		&i.PartialCount,
+		&i.Execution,
 	)
 	return i, err
 }
@@ -520,7 +527,7 @@ func (q *Queries) FreezeCollectionSources(ctx context.Context, arg FreezeCollect
 }
 
 const getCollectionRun = `-- name: GetCollectionRun :one
-SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count FROM harvest_v2.collection_runs WHERE id = $1
+SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution FROM harvest_v2.collection_runs WHERE id = $1
 `
 
 func (q *Queries) GetCollectionRun(ctx context.Context, id uuid.UUID) (HarvestV2CollectionRun, error) {
@@ -550,6 +557,7 @@ func (q *Queries) GetCollectionRun(ctx context.Context, id uuid.UUID) (HarvestV2
 		&i.FinishedAt,
 		&i.CatalogContinues,
 		&i.PartialCount,
+		&i.Execution,
 	)
 	return i, err
 }
@@ -566,7 +574,7 @@ FROM unnest($3::text[]) AS rows(item)
 
 type InsertCollectionWorkParams struct {
 	RunID  uuid.UUID
-	PlanID uuid.UUID
+	PlanID *uuid.UUID
 	Items  []string
 }
 
@@ -611,7 +619,7 @@ func (q *Queries) ListCollectionPlans(ctx context.Context) ([]HarvestV2Collectio
 }
 
 const listCollectionRuns = `-- name: ListCollectionRuns :many
-SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count FROM harvest_v2.collection_runs WHERE plan_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100
+SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution FROM harvest_v2.collection_runs WHERE plan_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 100
 `
 
 func (q *Queries) ListCollectionRuns(ctx context.Context, planID uuid.UUID) ([]HarvestV2CollectionRun, error) {
@@ -647,6 +655,7 @@ func (q *Queries) ListCollectionRuns(ctx context.Context, planID uuid.UUID) ([]H
 			&i.FinishedAt,
 			&i.CatalogContinues,
 			&i.PartialCount,
+			&i.Execution,
 		); err != nil {
 			return nil, err
 		}
@@ -681,7 +690,7 @@ func (q *Queries) LockCollectionPlan(ctx context.Context, id uuid.UUID) (Harvest
 }
 
 const lockCollectionRun = `-- name: LockCollectionRun :one
-SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count FROM harvest_v2.collection_runs WHERE id = $1 FOR UPDATE
+SELECT id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, state, result, source_count, work_count, completed_count, failed_count, expired_count, cancelled_count, last_claim_at, created_at, prepared_at, finished_at, catalog_continues, partial_count, execution FROM harvest_v2.collection_runs WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockCollectionRun(ctx context.Context, id uuid.UUID) (HarvestV2CollectionRun, error) {
@@ -711,12 +720,13 @@ func (q *Queries) LockCollectionRun(ctx context.Context, id uuid.UUID) (HarvestV
 		&i.FinishedAt,
 		&i.CatalogContinues,
 		&i.PartialCount,
+		&i.Execution,
 	)
 	return i, err
 }
 
 const lockCollectionWork = `-- name: LockCollectionWork :one
-SELECT i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.params, r.provider, r.kind, r.window_start, r.window_end, (i.lease_until > clock_timestamp())::boolean AS lease_valid
+SELECT i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.params, i.shared_work_id, i.requested_at, r.provider, r.kind, r.window_start, r.window_end, (i.lease_until > clock_timestamp())::boolean AS lease_valid
 FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
 WHERE i.id = $1 FOR UPDATE OF i
 `
@@ -739,6 +749,8 @@ type LockCollectionWorkRow struct {
 	Attempts           int32
 	PriorSuccessAt     *time.Time
 	Params             []byte
+	SharedWorkID       *uuid.UUID
+	RequestedAt        *time.Time
 	Provider           string
 	Kind               string
 	WindowStart        time.Time
@@ -767,6 +779,8 @@ func (q *Queries) LockCollectionWork(ctx context.Context, id uuid.UUID) (LockCol
 		&i.Attempts,
 		&i.PriorSuccessAt,
 		&i.Params,
+		&i.SharedWorkID,
+		&i.RequestedAt,
 		&i.Provider,
 		&i.Kind,
 		&i.WindowStart,
@@ -832,12 +846,17 @@ SELECT r.id, r.provider, r.kind, r.window_start, r.window_end FROM harvest_v2.co
 WHERE r.state = 'running' AND r.window_end > clock_timestamp()
     AND ((cardinality($1::text[]) = 0 AND r.kind <> 'steam.catalog') OR r.kind = ANY($1::text[]))
     AND EXISTS (
-    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.available_at <= clock_timestamp()
+    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY($2::text[]))
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)))
-ORDER BY least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
+ORDER BY coalesce((
+    SELECT max(gr.last_claim_at) FROM harvest_v2.collection_runs gr
+    WHERE gr.state = 'running' AND (gr.plan_id IS NULL) = (r.plan_id IS NULL)
+        AND gr.window_end > clock_timestamp()
+), '-infinity'::timestamptz),
+    least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
 `
 

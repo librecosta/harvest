@@ -245,9 +245,10 @@ func (r *runtime) claims(ctx context.Context) {
 
 func (r *runtime) startWork(ctx context.Context, a protocol.Assignment) {
 	w := a.Work
-	req := collectors.Request{Provider: w.Provider, Kind: w.Kind, Key: w.CanonicalSourceKey, Scope: collectors.Scope(w.Scope), Params: w.Params}
-	deadline := minTime(a.ValidUntil, minTime(w.LeaseUntil, w.WindowEnd)).Add(-authorizationMargin)
-	if !validAssignment(a, req) || !time.Now().Before(deadline) || req.Kind == "steam.catalog" && r.cfg.SteamCatalogKey == "" {
+	req := collectors.Request{Provider: w.Provider, Kind: w.Kind, Key: w.CanonicalSourceKey, Scope: collectors.Scope(w.Scope), Params: w.Params, AssetPage: w.AssetPage}
+	now := time.Now()
+	deadline := assignmentDeadline(now, a)
+	if !validAssignment(a, req) || !now.Before(deadline) || !a.ValidFrom.Before(deadline) || req.Kind == "steam.catalog" && r.cfg.SteamCatalogKey == "" {
 		return
 	}
 	r.mu.Lock()
@@ -267,11 +268,23 @@ func (r *runtime) startWork(ctx context.Context, a protocol.Assignment) {
 			delete(r.active, w.ID)
 			r.mu.Unlock()
 		}()
+		if delay := time.Until(a.ValidFrom); delay > 0 && !sleepContext(runCtx, delay) {
+			return
+		}
 		result, ok := r.collect(runCtx, req, a)
 		if ok && ctx.Err() == nil {
 			r.submit(ctx, a, result)
 		}
 	})
+}
+
+func assignmentDeadline(received time.Time, a protocol.Assignment) time.Time {
+	deadline := minTime(a.ValidUntil, minTime(a.Work.LeaseUntil, a.Work.WindowEnd))
+	if !a.ValidFrom.IsZero() {
+		// Bound the lease by both the center's wall clock and its original duration.
+		deadline = minTime(deadline, received.Add(deadline.Sub(a.ValidFrom)))
+	}
+	return deadline.Add(-authorizationMargin)
 }
 
 func validAssignment(a protocol.Assignment, req collectors.Request) bool {

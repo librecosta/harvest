@@ -4,6 +4,8 @@ WITH candidates AS (
     JOIN harvest_v2.run_items i ON i.run_id = r.id
     WHERE r.state = 'finished' AND r.finished_at < sqlc.arg(cutoff)::timestamptz
       AND NOT EXISTS (SELECT 1 FROM harvest_v2.network_grants g WHERE g.work_id = i.id)
+      AND NOT EXISTS (SELECT FROM harvest_v2.collection_request_runs l JOIN harvest_v2.collection_requests q ON q.id = l.request_id WHERE l.run_id = r.id AND q.expires_at > clock_timestamp())
+      AND NOT EXISTS (SELECT FROM harvest_v2.run_items linked WHERE linked.shared_work_id = i.id AND linked.state = 'pending')
     ORDER BY r.finished_at, r.id, i.id LIMIT 256
     FOR UPDATE OF i SKIP LOCKED
 )

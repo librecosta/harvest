@@ -119,11 +119,26 @@ func (r *runtime) collect(ctx context.Context, req collectors.Request, a protoco
 			break
 		}
 	}
+	result = closeGrantResult(a.ValidUntil, req.Kind, result)
 	submitted := usage.submission(a, result)
 	// A grant can end before the Work lease. Send the real observations
 	// produced before that request cutoff; the Center still fences the write.
 	validCompletion := ctx.Err() == nil || (errors.Is(ctx.Err(), context.DeadlineExceeded) && result.State != "")
 	return submitted, validCompletion
+}
+
+func closeGrantResult(cutoff time.Time, kind string, result collectors.Result) collectors.Result {
+	if !slices.ContainsFunc(result.Sections, func(section collectors.Section) bool { return !section.ObservedAt.Before(cutoff) }) {
+		return result
+	}
+
+	// A provider can produce cancellation diagnostics after its grant expires.
+	// Settle the real requests without accepting late provider evidence.
+	if result.State == "failed" && kind != "web.assets" {
+		result.Sections = nil
+		return result
+	}
+	return collectors.Result{State: "failed", Code: "request_window_closed", EgressRegion: result.EgressRegion}
 }
 
 func retryableResult(code string) bool {
@@ -152,7 +167,7 @@ func (r *runtime) submit(ctx context.Context, a protocol.Assignment, submission 
 			case "accepted", "conflict":
 				return
 			case "invalid":
-				r.log.Warn("Center rejected worker result", "work_id", a.Work.ID)
+				r.log.Warn("Center rejected worker result", "work_id", a.Work.ID, "kind", a.Work.Kind, "result_state", submission.Result.State, "reason", submission.Result.Code)
 				return
 			}
 		}

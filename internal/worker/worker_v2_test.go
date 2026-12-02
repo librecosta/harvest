@@ -26,6 +26,22 @@ import (
 	"github.com/librecosta/harvest/internal/protocol"
 )
 
+func TestAssignmentDeadlineWithClockSkew(t *testing.T) {
+	received := time.Now()
+	reserved := received.Add(2 * time.Second)
+	a := protocol.Assignment{
+		Work:      collection.Work{LeaseUntil: reserved.Add(time.Minute), WindowEnd: reserved.Add(time.Minute)},
+		ValidFrom: reserved, ValidUntil: reserved.Add(6 * time.Second),
+	}
+	if got, want := assignmentDeadline(received, a), received.Add(6*time.Second-authorizationMargin); !got.Equal(want) {
+		t.Fatalf("deadline = %s, want %s", got, want)
+	}
+	a.ValidFrom = time.Time{}
+	if got, want := assignmentDeadline(received, a), a.ValidUntil.Add(-authorizationMargin); !got.Equal(want) {
+		t.Fatalf("deadline without reservation start = %s, want %s", got, want)
+	}
+}
+
 const fixtureName = "HARVEST_V2_TEST_WORKER"
 
 func TestRDAPMissingRegistryDoesNotWaitForQuota(t *testing.T) {

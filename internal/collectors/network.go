@@ -72,12 +72,12 @@ func (e *Executor) Collect(ctx context.Context, req Request, options NetworkOpti
 	if task.Scope.EgressRegion == "" || !task.Scope.Valid() {
 		return Result{}, ErrRequest
 	}
-	result, err := e.collect(ctx, req.Kind, op, task, options)
+	result, err := e.collect(ctx, req.Kind, op, task, options, req.AssetPage)
 	result.EgressRegion = task.Scope.EgressRegion
 	return result, err
 }
 
-func (e *Executor) collect(ctx context.Context, kind string, op operation, task provider.Task, options NetworkOptions) (Result, error) {
+func (e *Executor) collect(ctx context.Context, kind string, op operation, task provider.Task, options NetworkOptions, assetPage jsontext.Value) (Result, error) {
 	var robots jsontext.Value
 	if op.Network.Robots {
 		robotsOp := operations["web.robots"]
@@ -105,7 +105,7 @@ func (e *Executor) collect(ctx context.Context, kind string, op operation, task 
 		robots = res.Sections[0].Data
 	}
 	if kind == "web.assets" {
-		return runAssets(task, func(op operation, task provider.Task) (Result, error) {
+		return runAssets(task, assetPage, func(op operation, task provider.Task) (Result, error) {
 			return e.execute(ctx, op, task, options, robots)
 		})
 	}

@@ -1,6 +1,7 @@
 package center
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"slices"
 	"strings"
@@ -118,12 +119,22 @@ func (a *api) claim(c fiber.Ctx) error {
 	for index, inactive := 0, 0; len(out.Work) < slots && inactive < len(routes) && index < 64; index++ {
 		route := routes[(start+index)%len(routes)]
 		var reservation network.Grant
+		var selected uuid.UUID
+		var assetPage jsontext.Value
 		work, err := a.collection.ClaimReserved(ctx, name, route.node.Region, route.kinds, workLease, func(tx pgx.Tx, work collection.Work) error {
+			selected = work.ID
 			reused, err := a.collection.ReuseTLS(ctx, tx, name, route.node.Region, route.node.EgressGroup, work)
 			if err != nil || reused {
 				return err
 			}
-			request := collectors.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey, Scope: collectors.Scope(work.Scope), Params: work.Params}
+			assetPage, err = a.collection.AssetPage(ctx, tx, work, route.node.EgressGroup, route.node.Region)
+			if err != nil {
+				return err
+			}
+			if work.Kind == "web.assets" {
+				work.Params = nil
+			}
+			request := collectors.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey, Scope: collectors.Scope(work.Scope), Params: work.Params, AssetPage: assetPage}
 			base := collectors.MaxRequests(request)
 			if base < 1 {
 				return network.ErrUnavailable
@@ -137,6 +148,9 @@ func (a *api) claim(c fiber.Ctx) error {
 			})
 			return err
 		})
+		if (errors.Is(err, network.ErrBudget) || errors.Is(err, network.ErrUnavailable)) && selected != uuid.Nil() {
+			_ = a.collection.MarkBudgetWait(ctx, selected)
+		}
 		if errors.Is(err, network.ErrBudget) || errors.Is(err, network.ErrUnavailable) || err == nil && len(work) == 0 {
 			inactive++
 			continue
@@ -151,6 +165,10 @@ func (a *api) claim(c fiber.Ctx) error {
 		}
 		inactive = 0
 		if reservation.ID != uuid.Nil() {
+			work[0].AssetPage = assetPage
+			if work[0].Kind == "web.assets" {
+				work[0].Params = nil
+			}
 			out.Work = append(out.Work, assignment(work[0], reservation))
 		}
 	}
@@ -162,7 +180,7 @@ func assignment(work collection.Work, grant network.Grant) protocol.Assignment {
 	policy := grant.Policy
 	return protocol.Assignment{
 		Work: work, AllowanceID: grant.ID, Group: grant.EgressGroup, Class: grant.Class,
-		Requests: grant.Requests, ValidUntil: grant.ExpiresAt,
+		Requests: grant.Requests, ValidFrom: grant.ReservedAt, ValidUntil: grant.ExpiresAt,
 		Network: egress.Plan{Profile: path.Profile, Mode: path.Mode, AllowDirect: path.Kind == egress.Direct, Paths: []egress.Advertisement{path}},
 		Policy: protocol.Policy{
 			Requests: int(policy.Requests), WindowSeconds: int(policy.WindowSeconds), Burst: int(policy.Burst),

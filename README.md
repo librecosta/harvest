@@ -49,3 +49,5 @@ and read-only YAML mounts.
 - [Development and project verification](docs/harvest-v2-development.md)
 - [Database contract](contracts/database.md)
 - [Steam AppDetails fields](docs/steam-r2-a-details-v3.md), [StoreBrowse assets](docs/steam-r1-b-storebrowse-assets.md), and [Store Events](docs/steam-r3-a-store-events.md)
+
+See [on-demand collection and prefill](docs/harvest-v2-on-demand.md) for the V2-D product API, scheduling, and migration 11.

@@ -26,20 +26,20 @@ UPDATE harvest_v2.collection_plans SET next_slot_at = $2,
 WHERE id = $1;
 
 -- name: ActiveCollectionRun :one
-SELECT * FROM harvest_v2.collection_runs WHERE plan_id = $1 AND state <> 'finished';
+SELECT * FROM harvest_v2.collection_runs WHERE plan_id = sqlc.arg(plan_id)::uuid AND state <> 'finished';
 
 -- name: CollectionRunAtSlot :one
-SELECT * FROM harvest_v2.collection_runs WHERE plan_id = $1 AND slot_at = $2;
+SELECT * FROM harvest_v2.collection_runs WHERE plan_id = sqlc.arg(plan_id)::uuid AND slot_at = sqlc.narg(slot_at)::timestamptz;
 
 -- name: CreateCollectionRun :one
-INSERT INTO harvest_v2.collection_runs (id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
+INSERT INTO harvest_v2.collection_runs (id, plan_id, provider, kind, plan_revision, scopes, slot_at, window_start, window_end, execution)
+VALUES (sqlc.arg(id), sqlc.narg(plan_id), sqlc.arg(provider), sqlc.arg(kind), sqlc.narg(plan_revision), sqlc.arg(scopes), sqlc.narg(slot_at), sqlc.arg(window_start), sqlc.arg(window_end), sqlc.arg(execution)) RETURNING *;
 
 -- name: GetCollectionRun :one
 SELECT * FROM harvest_v2.collection_runs WHERE id = $1;
 
 -- name: ListCollectionRuns :many
-SELECT * FROM harvest_v2.collection_runs WHERE plan_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100;
+SELECT * FROM harvest_v2.collection_runs WHERE plan_id = sqlc.arg(plan_id)::uuid ORDER BY created_at DESC, id DESC LIMIT 100;
 
 -- name: CollectionRunProgress :one
 SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
@@ -90,7 +90,7 @@ INSERT INTO harvest_v2.run_items (id, run_id, canonical_source_key, scope_key, s
 SELECT (item::jsonb->>'id')::uuid, sqlc.arg(run_id)::uuid, item::jsonb->>'source_key', item::jsonb->>'scope_key', item::jsonb->'scope',
     (SELECT max(i.finished_at) FROM harvest_v2.run_items i
      JOIN harvest_v2.collection_runs r ON r.id = i.run_id
-     WHERE r.plan_id = sqlc.arg(plan_id)::uuid AND i.canonical_source_key = item::jsonb->>'source_key'
+     WHERE r.plan_id = sqlc.narg(plan_id)::uuid AND i.canonical_source_key = item::jsonb->>'source_key'
         AND i.scope_key = item::jsonb->>'scope_key' AND i.state = 'completed')
 FROM unnest(sqlc.arg(items)::text[]) AS rows(item);
 
@@ -142,29 +142,34 @@ SELECT r.id, r.provider, r.kind, r.window_start, r.window_end FROM harvest_v2.co
 WHERE r.state = 'running' AND r.window_end > clock_timestamp()
     AND ((cardinality(sqlc.arg(kinds)::text[]) = 0 AND r.kind <> 'steam.catalog') OR r.kind = ANY(sqlc.arg(kinds)::text[]))
     AND EXISTS (
-    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.available_at <= clock_timestamp()
+    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)))
-ORDER BY least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
+ORDER BY coalesce((
+    SELECT max(gr.last_claim_at) FROM harvest_v2.collection_runs gr
+    WHERE gr.state = 'running' AND (gr.plan_id IS NULL) = (r.plan_id IS NULL)
+        AND gr.window_end > clock_timestamp()
+), '-infinity'::timestamptz),
+    least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED;
 
 -- name: ClaimCollectionWork :many
 WITH candidates AS (
     SELECT i.id FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
     WHERE i.run_id = sqlc.arg(run_id)::uuid AND r.state = 'running' AND r.window_end > clock_timestamp()
-        AND i.available_at <= clock_timestamp()
+        AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (coalesce(i.scope->>'egress_region', '') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
         AND (r.kind = 'steam.catalog' OR EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
-    ORDER BY i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT sqlc.arg(take)::integer FOR UPDATE OF i SKIP LOCKED
+    ORDER BY (i.requested_at IS NULL AND i.available_at > clock_timestamp() - interval '2 minutes'), i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT sqlc.arg(take)::integer FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = sqlc.arg(lease_id)::uuid, lease_owner = sqlc.arg(lease_owner)::text,
     lease_generation = i.lease_generation + 1,
     lease_until = least(clock_timestamp() + sqlc.arg(lease_seconds)::integer * interval '1 second', r.window_end + interval '30 seconds'),
-    started_at = clock_timestamp()
+    started_at = clock_timestamp(), reason = NULL
 FROM candidates c, harvest_v2.collection_runs r WHERE i.id = c.id AND i.run_id = r.id
 RETURNING i.*;
 

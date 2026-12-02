@@ -36,3 +36,5 @@ running service, commits the changes and pushes `origin/develop`. Use the
 existing local configuration and authorized development environment. A
 concrete access failure calls for a specific blocker report. Codex handles
 routine delivery operations directly.
+
+On-demand and prefill requests share the existing Run, Work, network policies, and result store. Use the product- and region-scoped endpoints documented in [Harvest V2 on-demand](docs/harvest-v2-on-demand.md).

@@ -36,7 +36,7 @@ func planModel(row v2queries.HarvestV2CollectionPlan) (Plan, error) {
 }
 
 func runModel(row v2queries.HarvestV2CollectionRun) (Run, error) {
-	r := Run{ID: row.ID, PlanID: row.PlanID, Provider: row.Provider, Kind: row.Kind, PlanRevision: row.PlanRevision,
+	r := Run{ID: row.ID, PlanID: row.PlanID, Provider: row.Provider, Kind: row.Kind, PlanRevision: row.PlanRevision, Execution: row.Execution,
 		SlotAt: row.SlotAt, WindowStart: row.WindowStart, WindowEnd: row.WindowEnd, State: row.State, Result: row.Result,
 		SourceCount: row.SourceCount, WorkCount: row.WorkCount, CompletedCount: row.CompletedCount, PartialCount: row.PartialCount,
 		FailedCount:  row.FailedCount,
@@ -163,9 +163,9 @@ func (s *Service) withProgress(ctx context.Context, row v2queries.HarvestV2Colle
 	return run, nil
 }
 
-func createRun(ctx context.Context, q *v2queries.Queries, plan v2queries.HarvestV2CollectionPlan, slot *time.Time, start, end time.Time) (v2queries.HarvestV2CollectionRun, error) {
-	return q.CreateCollectionRun(ctx, v2queries.CreateCollectionRunParams{ID: uuid.NewV7(), PlanID: plan.ID, Provider: plan.Provider,
-		Kind: plan.Kind, PlanRevision: plan.Revision, Scopes: plan.Scopes, SlotAt: slot, WindowStart: start, WindowEnd: end})
+func createRun(ctx context.Context, q *v2queries.Queries, plan v2queries.HarvestV2CollectionPlan, slot *time.Time, start, end time.Time, execution string) (v2queries.HarvestV2CollectionRun, error) {
+	return q.CreateCollectionRun(ctx, v2queries.CreateCollectionRunParams{ID: uuid.NewV7(), PlanID: &plan.ID, Provider: plan.Provider,
+		Kind: plan.Kind, PlanRevision: &plan.Revision, Execution: execution, Scopes: plan.Scopes, SlotAt: slot, WindowStart: start, WindowEnd: end})
 }
 
 func planSchedule(plan v2queries.HarvestV2CollectionPlan) (schedule, error) {
@@ -206,7 +206,7 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 				return err
 			}
 		}
-		run, err = createRun(ctx, q, plan, slot, start, end)
+		run, err = createRun(ctx, q, plan, slot, start, end, "manual")
 		return err
 	})
 	if err != nil {
@@ -253,7 +253,7 @@ func (s *Service) scheduleDue(ctx context.Context) (bool, error) {
 		case errors.Is(err, pgx.ErrNoRows):
 			_, err = q.CollectionRunAtSlot(ctx, v2queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: &slot})
 			if errors.Is(err, pgx.ErrNoRows) {
-				_, err = createRun(ctx, q, plan, &slot, slot, next)
+				_, err = createRun(ctx, q, plan, &slot, slot, next, "scheduled")
 			}
 			if err != nil {
 				return err
