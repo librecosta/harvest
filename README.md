@@ -18,5 +18,4 @@ task dev:worker
 See [native development](docs/harvest-v2-development.md), [operations](docs/operations.md)
 and the [architecture map](.agents/architecture.md).
 
-Harvest uses the [MIT License](LICENSE). Third-party notices included in the
-runtime image are in [licenses/](licenses/).
+Harvest uses the [MIT License](LICENSE).
