@@ -121,3 +121,27 @@ func TestSteamEventRecordIdentityAndLongArticles(t *testing.T) {
 		t.Fatal("interaction or request attribution leaked into article content")
 	}
 }
+
+func TestSteamLegacyAnnouncement(t *testing.T) {
+	raw := []byte(`{"success":1,"events":[
+		{"gid":0,"appid":434000,"event_type":28,"published":true,"announcement_body":{"gid":"100","event_gid":"0","headline":"News","body":"Valid article","language":0}},
+		{"gid":0,"appid":434000,"event_type":28,"published":false,"announcement_body":{"gid":"101","event_gid":"0","headline":"Another news item","body":"Another valid article","language":0}}
+	]}`)
+	page, complete, code := readSteamEventPage(raw, 434000, "en")
+	if !complete || code != "" || len(page.Events) != 2 || page.Events[0].EventGID != "0" || page.Events[1].EventGID != "0" ||
+		page.Events[0].Published == nil || !*page.Events[0].Published || page.Events[1].Published == nil || *page.Events[1].Published {
+		t.Fatalf("legacy announcement lost its identity or published state: %+v", page)
+	}
+	data, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := SourceRequest{ExternalKey: "434000", Scope: Scope{Locale: "en"}}
+	if _, _, err := normalizeSteamEvents(task, SectionScope{Kind: "events"}, "present", data); err != nil {
+		t.Fatal(err)
+	}
+	records, err := SteamEventRecords("434000", data)
+	if err != nil || len(records) != 2 || records[0].AnnouncementGID != "100" || records[1].AnnouncementGID != "101" {
+		t.Fatalf("legacy announcements did not produce distinct articles: %v", err)
+	}
+}

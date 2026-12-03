@@ -125,25 +125,6 @@ func steamMediaURLV2(raw, format string) string {
 	return link
 }
 
-func steamMediaID(raw jsontext.Value, zero bool) string {
-	id := string(raw)
-	if len(id) >= 2 && id[0] == '"' {
-		var decoded string
-		if json.Unmarshal(raw, &decoded) != nil {
-			return ""
-		}
-		id = decoded
-	}
-	if steamMediaIDValid(id, zero) {
-		return id
-	}
-	return ""
-}
-
-func steamMediaIDValid(id string, zero bool) bool {
-	return zero && id == "0" || positiveSteamNumber(id)
-}
-
 func decodeSteamMovieV2(raw jsontext.Value, order int) (steamMovieV2, bool) {
 	var row struct {
 		ID        jsontext.Value               `json:"id"`
@@ -159,7 +140,7 @@ func decodeSteamMovieV2(raw jsontext.Value, order int) (steamMovieV2, bool) {
 	if json.Unmarshal(raw, &row) != nil {
 		return steamMovieV2{}, false
 	}
-	m := steamMovieV2{ID: steamMediaID(row.ID, false), Name: cleanText(row.Name, 256),
+	m := steamMovieV2{ID: decodeSteamNumericID(row.ID, false), Name: cleanText(row.Name, 256),
 		Thumbnail: steamMediaURLV2(row.Thumbnail, ""), Highlight: row.Highlight, Order: order,
 		Sources: steamMovieSourcesV2{
 			MP4480: steamMediaURLV2(row.MP4.P480, ".mp4"), MP4Max: steamMediaURLV2(row.MP4.Max, ".mp4"),
@@ -187,7 +168,7 @@ func decodeSteamScreenshotV2(raw jsontext.Value, order int) (steamScreenshotV2, 
 	if json.Unmarshal(raw, &row) != nil {
 		return steamScreenshotV2{}, false
 	}
-	s := steamScreenshotV2{ID: steamMediaID(row.ID, true), Thumbnail: steamMediaURLV2(row.Thumbnail, ""),
+	s := steamScreenshotV2{ID: decodeSteamNumericID(row.ID, true), Thumbnail: steamMediaURLV2(row.Thumbnail, ""),
 		Full: steamMediaURLV2(row.Full, ""), Order: order}
 	if s.ID == "" || s.Full == "" && s.Thumbnail == "" {
 		return steamScreenshotV2{}, false
@@ -339,12 +320,12 @@ func normalizeSteamMedia(appID uint32, state string, data jsontext.Value) (jsont
 		validSteamMediaLinks("", image.Header, image.Capsule, image.CapsuleV5, image.Background, image.BackgroundRaw) &&
 		validSteamMediaItems(v.Movies, 0, func(m steamMovieV2) (string, int, bool) {
 			s := m.Sources
-			return m.ID, m.Order, steamMediaIDValid(m.ID, false) && validText(m.Name, 256) && s != (steamMovieSourcesV2{}) &&
+			return m.ID, m.Order, validSteamNumericID(m.ID, false) && validText(m.Name, 256) && s != (steamMovieSourcesV2{}) &&
 				validSteamMediaLinks("", m.Thumbnail) && validSteamMediaLinks(".mp4", s.MP4480, s.MP4Max) &&
 				validSteamMediaLinks(".webm", s.WebM480, s.WebMMax) && validSteamMediaLinks(".mpd", s.DASHAV1, s.DASHH264) &&
 				validSteamMediaLinks(".m3u8", s.HLSH264)
 		}) && validSteamMediaItems(v.Screenshots, 0, func(s steamScreenshotV2) (string, int, bool) {
-		return s.ID, s.Order, steamMediaIDValid(s.ID, true) && (s.Thumbnail != "" || s.Full != "") &&
+		return s.ID, s.Order, validSteamNumericID(s.ID, true) && (s.Thumbnail != "" || s.Full != "") &&
 			validSteamMediaLinks("", s.Thumbnail, s.Full)
 	})
 	return webData(valid, v, nil)

@@ -68,6 +68,9 @@ movie links. StoreBrowse retains distinct original and 2× artwork slots. A
 movie can supply MP4, WebM, DASH or HLS without having to supply all of them.
 The Store Events projector distinguishes article evidence from interaction
 counts and identifies real language independently of requested localization.
+Legacy Store announcements can have an explicit zero event GID and a boolean
+publication flag. Their positive announcement GID and language identify the
+article.
 A rejected or truncated page with valid articles is partial and publishes
 those articles. A page with no valid articles and parse errors fails. An
 explicitly empty page is confirmed empty and leaves earlier articles intact.

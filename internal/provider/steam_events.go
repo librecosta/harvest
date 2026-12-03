@@ -78,24 +78,24 @@ func steamEventsOperation() Operation {
 }
 
 type steamEventWire struct {
-	AppID          uint32 `json:"appid"`
-	GID            string `json:"gid"`
-	Clan           string `json:"clan_steamid"`
-	Type           *int   `json:"event_type"`
-	Name           string `json:"event_name"`
-	Start          *int64 `json:"rtime32_start_time"`
-	End            *int64 `json:"rtime32_end_time"`
-	Created        *int64 `json:"rtime_created"`
-	Modified       *int64 `json:"rtime32_last_modified"`
-	Published      *int   `json:"published"`
-	Hidden         *int   `json:"hidden"`
-	Unlisted       *int   `json:"unlisted"`
-	Forum          string `json:"forum_topic_id"`
-	NewsPost       string `json:"news_post_gid"`
-	ServerPassword string `json:"server_password"`
-	Comments       *int   `json:"comment_count"`
-	VotesUp        *int   `json:"votes_up"`
-	VotesDown      *int   `json:"votes_down"`
+	AppID          uint32         `json:"appid"`
+	GID            jsontext.Value `json:"gid"`
+	Clan           string         `json:"clan_steamid"`
+	Type           *int           `json:"event_type"`
+	Name           string         `json:"event_name"`
+	Start          *int64         `json:"rtime32_start_time"`
+	End            *int64         `json:"rtime32_end_time"`
+	Created        *int64         `json:"rtime_created"`
+	Modified       *int64         `json:"rtime32_last_modified"`
+	Published      jsontext.Value `json:"published"`
+	Hidden         *int           `json:"hidden"`
+	Unlisted       *int           `json:"unlisted"`
+	Forum          string         `json:"forum_topic_id"`
+	NewsPost       string         `json:"news_post_gid"`
+	ServerPassword string         `json:"server_password"`
+	Comments       *int           `json:"comment_count"`
+	VotesUp        *int           `json:"votes_up"`
+	VotesDown      *int           `json:"votes_down"`
 	Announcement   *struct {
 		GID       string   `json:"gid"`
 		Event     string   `json:"event_gid"`
@@ -241,15 +241,10 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 		}
 		var raw steamEventWire
 		var gid string
-		if err := json.Unmarshal(data, &raw); err == nil && steamEventID(raw.GID) {
-			gid = raw.GID
+		if err := json.Unmarshal(data, &raw); err == nil {
+			gid = decodeSteamNumericID(raw.GID, true)
 		}
-		item, code := projectSteamEvent(raw, appID, locale)
-		if gid == "" || raw.AppID != appID || raw.ServerPassword != "" ||
-			raw.Announcement != nil && raw.Announcement.Event != raw.GID {
-			verified = false
-			code = "identity_invalid"
-		}
+		item, code := projectSteamEvent(raw, gid, appID, locale)
 		key := steamEventKey(item)
 		if code == "" && seen[key] {
 			code = "duplicate_event"
@@ -278,9 +273,11 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 	return page, verified, ""
 }
 
-func projectSteamEvent(e steamEventWire, appID uint32, locale string) (steamEvent, string) {
+func projectSteamEvent(e steamEventWire, gid string, appID uint32, locale string) (steamEvent, string) {
 	a := e.Announcement
-	if !steamEventID(e.GID) || e.AppID != appID || a == nil || a.Event != e.GID ||
+	// Old Store announcements use zero in both event slots. Their positive
+	// announcement GID still identifies the article independently.
+	if gid == "" || e.AppID != appID || e.ServerPassword != "" || a == nil || a.Event != gid ||
 		!steamEventID(a.GID) || e.NewsPost != "" && e.NewsPost != "0" && e.NewsPost != a.GID {
 		return steamEvent{}, "identity_invalid"
 	}
@@ -305,8 +302,12 @@ func projectSteamEvent(e steamEventWire, appID uint32, locale string) (steamEven
 		}
 	}
 	var published *bool
-	if e.Published != nil && (*e.Published == 0 || *e.Published == 1) {
-		value := *e.Published == 1
+	switch string(e.Published) {
+	case "1", "true":
+		value := true
+		published = &value
+	case "0", "false":
+		value := false
 		published = &value
 	}
 	state := "unknown"
@@ -331,7 +332,7 @@ func projectSteamEvent(e steamEventWire, appID uint32, locale string) (steamEven
 		clan = ""
 	}
 	return steamEvent{
-		EventGID: e.GID, AnnouncementGID: a.GID, ForumTopicID: forum, ClanID: clan, Type: e.Type, Name: e.Name,
+		EventGID: gid, AnnouncementGID: a.GID, ForumTopicID: forum, ClanID: clan, Type: e.Type, Name: e.Name,
 		Headline: a.Headline, Body: *a.Body, OriginalURL: a.URL,
 		URL:      steamStore + "/news/app/" + strconv.FormatUint(uint64(appID), 10) + "/view/" + a.GID,
 		Language: a.Language, LanguageState: state, Published: published, Hidden: flagged(e.Hidden) || flagged(e.Unlisted) || flagged(a.Hidden) || flagged(a.Banned),
@@ -383,7 +384,7 @@ func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw
 	seen := make(map[string]bool)
 	for _, item := range page.Events {
 		key := steamEventKey(item)
-		if !steamEventID(item.EventGID) || !steamEventID(item.AnnouncementGID) || seen[key] ||
+		if !validSteamNumericID(item.EventGID, true) || !steamEventID(item.AnnouncementGID) || seen[key] ||
 			len(item.Body) == 0 || len(item.Body) > steamEventsBodyBytes ||
 			item.URL != steamStore+"/news/app/"+t.ExternalKey+"/view/"+item.AnnouncementGID {
 			return nil, nil, errors.New("invalid Store Events article")

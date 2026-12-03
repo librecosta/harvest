@@ -287,3 +287,22 @@ func steamText(raw string, limit int) string {
 	}
 	return cleanText(text.String(), limit)
 }
+
+func decodeSteamNumericID(raw jsontext.Value, zero bool) string {
+	id := string(raw)
+	if len(id) >= 2 && id[0] == '"' {
+		var decoded string
+		if json.Unmarshal(raw, &decoded) != nil {
+			return ""
+		}
+		id = decoded
+	}
+	if validSteamNumericID(id, zero) {
+		return id
+	}
+	return ""
+}
+
+func validSteamNumericID(id string, zero bool) bool {
+	return zero && id == "0" || positiveSteamNumber(id)
+}
