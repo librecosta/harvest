@@ -157,7 +157,7 @@ func acquireSteamAssets(ctx context.Context, t SourceRequest, network egress.Cli
 		return fail("source_incomplete")
 	}
 	seg.ObservedAt = observedAt
-	seg, _, wireBytes := fitSteamAssets(seg, appID, rows)
+	seg, _, wireBytes := fitSteamAssets(seg, appID, rows, rejected)
 	if wireBytes == 0 {
 		return fail("source_invalid")
 	}
@@ -170,8 +170,8 @@ func steamAssetID(appID uint32, slot, locale, link string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func fitSteamAssets(seg Section, appID uint32, rows []steamAsset) (Section, int, int) {
-	set := steamAssetSet{AppID: appID, Assets: make([]steamAsset, 0, min(len(rows), steamAssetsLimit)), Truncated: len(rows) > steamAssetsLimit}
+func fitSteamAssets(seg Section, appID uint32, rows []steamAsset, rejected bool) (Section, int, int) {
+	set := steamAssetSet{AppID: appID, Assets: make([]steamAsset, 0, min(len(rows), steamAssetsLimit)), Truncated: rejected || len(rows) > steamAssetsLimit}
 	for _, row := range rows {
 		if len(set.Assets) == steamAssetsLimit {
 			break

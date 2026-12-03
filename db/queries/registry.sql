@@ -39,9 +39,14 @@ WHERE product_source_id = sqlc.arg(source_id)
   AND NOT (canonical_source_key = ANY (sqlc.arg(keys)::text[]));
 
 -- name: AddSourceMembers :execrows
-INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key)
-SELECT sqlc.arg(source_id)::uuid, unnest(sqlc.arg(keys)::text[])
-ON CONFLICT (product_source_id, canonical_source_key) DO NOTHING;
+INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, dns_key, rdap_key)
+SELECT sqlc.arg(source_id)::uuid, member.key,
+    nullif((sqlc.arg(dns_keys)::text[])[member.ordinality], ''),
+    nullif((sqlc.arg(rdap_keys)::text[])[member.ordinality], '')
+FROM unnest(sqlc.arg(keys)::text[]) WITH ORDINALITY AS member(key, ordinality)
+ON CONFLICT (product_source_id, canonical_source_key) DO UPDATE SET
+    dns_key = EXCLUDED.dns_key, rdap_key = EXCLUDED.rdap_key
+WHERE (source_members.dns_key, source_members.rdap_key) IS DISTINCT FROM (EXCLUDED.dns_key, EXCLUDED.rdap_key);
 
 -- name: RecordProductSourceSyncSuccess :exec
 UPDATE harvest_v2.product_sources

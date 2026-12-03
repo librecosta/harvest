@@ -158,7 +158,7 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 		page.Entries = append(page.Entries, Entry{
 			SourceKey: row.SourceKey, Section: row.Section, ConditionKey: row.ConditionKey,
 			ContentHash: row.ContentHash, ObservedAt: row.ObservedAt, ReceivedAt: row.ReceivedAt,
-			EgressRegion: row.EgressRegion, Position: row.Position, Operation: "current", Data: row.Data,
+			EgressRegion: row.EgressRegion, Position: row.Position, Operation: "current", Partial: row.Partial, Data: row.Data,
 		})
 	}
 	return page, nil

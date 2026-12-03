@@ -6,7 +6,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -90,15 +89,13 @@ func kindSources(kind string, keys []string) []string {
 			if !strings.HasPrefix(key, "https://") {
 				continue
 			}
-		case "web.dns", "web.rdap":
-			u, err := url.Parse(key)
-			if err != nil {
-				continue
-			}
-			key, err = registry.NormalizeCollectionSource("web", "domain", u.Hostname())
-			if err != nil {
-				continue
-			}
+		case "web.dns":
+			key, _ = provider.WebDomainKeys(key)
+		case "web.rdap":
+			_, key = provider.WebDomainKeys(key)
+		}
+		if key == "" {
+			continue
 		}
 		if !set[key] {
 			out = append(out, key)

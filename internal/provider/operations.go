@@ -201,7 +201,7 @@ func normalize(op Operation, task SourceRequest, result Result) (Result, error) 
 		return Result{}, ErrResult
 	}
 	result.Sections = slices.Clone(result.Sections)
-	var valid, totalBytes int
+	var usable, complete, totalBytes int
 	var httpAt, tlsAt time.Time
 	for i := range result.Sections {
 		s := &result.Sections[i]
@@ -222,8 +222,17 @@ func normalize(op Operation, task SourceRequest, result Result) (Result, error) 
 				return Result{}, ErrResult
 			}
 			tlsAt = s.ObservedAt
-		} else if isValid && !(op.Kind == "web.http" && s.Kind == "html" && WebHTMLPrefix(s.Data)) {
-			valid++
+		} else if isValid {
+			usable++
+			partial := task.Kind == "web.http" && s.Kind == "html" && WebHTMLPrefix(s.Data) ||
+				strings.HasPrefix(task.Kind, "steam.") && SteamSectionPartial(*s)
+			if s.Kind == "http" && (result.Code == "body_timeout" || result.Code == "body_interrupted") {
+				observation, _ := ResultObject[httpEvidence](s.Data)
+				partial = observation.BodyIssue == result.Code
+			}
+			if !partial {
+				complete++
+			}
 			if optionalTLS && s.Kind == "http" {
 				httpAt = s.ObservedAt
 			}
@@ -231,9 +240,9 @@ func normalize(op Operation, task SourceRequest, result Result) (Result, error) 
 		totalBytes += len(s.Data)
 	}
 	if totalBytes > MaxCompletionBody || !tlsAt.IsZero() && !tlsAt.Equal(httpAt) ||
-		(result.State == "succeeded" && (valid != required || result.Code != "")) ||
-		(result.State == "partial" && (valid == 0 || valid == required || result.Code == "")) ||
-		(result.State == "failed" && (valid != 0 || result.Code == "")) ||
+		(result.State == "succeeded" && (complete != required || result.Code != "")) ||
+		(result.State == "partial" && (usable == 0 || complete == required || result.Code == "")) ||
+		(result.State == "failed" && (usable != 0 || result.Code == "")) ||
 		!slices.Contains([]string{"succeeded", "partial", "failed"}, result.State) {
 		return Result{}, ErrResult
 	}

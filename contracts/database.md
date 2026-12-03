@@ -1,13 +1,28 @@
 # PostgreSQL ownership
 
 Center owns `harvest_v2` and the `public.harvest_goose` migration ledger.
-`db/migrations/00001_harvest.sql` initializes the schema. SQL input lives in
-`db/queries`, with output in `internal/database/queries`.
+`db/migrations/` contains the SQL migrations. The CLI also registers the
+Go migration that backfills Web domain identities with the same public-suffix
+rules as inventory sync. SQL input lives in `db/queries`, with output in
+`internal/database/queries`.
 
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common
 window attribution and active concurrency ledger.
+
+Web members retain their normalized origin, DNS hostname and RDAP
+registrable domain. Domain keys are absent for IP origins. RDAP current
+content is stored once per domain and projected to subscribed hostnames at
+read time. Incremental RDAP delivery assigns each hostname its own position
+within the same transaction, and references the shared content hash.
+A domain or membership change requires a fresh snapshot.
+
+Current results track whether an observation is partial. Snapshots expose
+`partial: true` when applicable. Incremental partial evidence uses the
+existing `partial` operation. An initial partial row can be replaced by a
+complete observation, and complete current rows are protected from partial
+updates.
 
 Heads and retained floors are monotonic per provider. Short-lived
 incremental results, Work history and orphan content age out. Product

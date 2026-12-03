@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 const maxCooldownState = 64 << 10
@@ -67,6 +69,9 @@ func (l *localRates) refreshStore() bool {
 		return false
 	}
 	for key, until := range l.store.deadlines {
+		if key.class == provider.WebHTTP {
+			continue
+		}
 		g := l.groups[key]
 		if g == nil {
 			g = &groupRate{}

@@ -70,12 +70,12 @@ func TestSteamMediaV2FormatsAndIdentity(t *testing.T) {
 	source := &evidenceSource{body: []byte(mediaFixtureV2)}
 	task := steamMediaTask("440")
 	result := acquireSteamDetails(t.Context(), task, source)
-	if source.calls != 1 || result.State != "succeeded" {
+	if source.calls != 1 || result.State != "partial" {
 		t.Fatalf("one response must supply Details and media: calls=%d state=%s reason=%s", source.calls, result.State, result.Code)
 	}
 	seg := mediaSegment(t, result)
 	v := readMediaV2(t, seg)
-	if v.AppID != 440 || *v.Truncated || len(v.Movies) != 3 || len(v.Screenshots) != 2 {
+	if v.AppID != 440 || !*v.Truncated || len(v.Movies) != 3 || len(v.Screenshots) != 2 {
 		t.Fatalf("unexpected projection, app=%d, movie=%d, screenshot=%d", v.AppID, len(v.Movies), len(v.Screenshots))
 	}
 	first, second, third := v.Movies[0], v.Movies[1], v.Movies[2]
@@ -173,7 +173,7 @@ func TestSteamMediaV2EncodedBudget(t *testing.T) {
 			seg := mediaSegment(t, res)
 			v := readMediaV2(t, seg)
 			wire, err := json.Marshal(seg)
-			if err != nil || len(seg.Data) > steamSegmentBytes || res.State != "succeeded" || !*v.Truncated ||
+			if err != nil || len(seg.Data) > steamSegmentBytes || res.State != "partial" || !*v.Truncated ||
 				len(v.Movies) == 0 || len(v.Screenshots) == 0 || v.Images.Header == "" ||
 				v.Movies[0].Order != 0 || v.Screenshots[0].Order != 0 {
 				t.Fatalf("invalid budget projection, wire=%d movies=%d screenshots=%d", len(wire), len(v.Movies), len(v.Screenshots))

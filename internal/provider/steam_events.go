@@ -270,6 +270,7 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 			}
 		}
 		if code != "" {
+			verified = false
 			page.Diagnostics = append(page.Diagnostics, steamEventsDiagnostic{gid, code})
 			page.Truncated = page.Truncated || strings.HasSuffix(code, "_budget")
 		}
@@ -355,12 +356,15 @@ func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Cli
 		return steamFailed(t, steamError(err), "events")
 	}
 	observedAt := time.Now().UTC()
-	page, _, code := readSteamEventPage(raw, app, t.Scope.Locale)
+	page, verified, code := readSteamEventPage(raw, app, t.Scope.Locale)
 	if code != "" {
 		return steamFailed(t, code, "events")
 	}
 	state, reason := "present", ""
-	if len(page.Events) == 0 && len(page.Diagnostics) == 0 {
+	if len(page.Events) == 0 {
+		if !verified && len(page.Diagnostics) != 0 {
+			return steamFailed(t, "source_invalid", "events")
+		}
 		state, reason = "confirmed_empty", steamEventsEmpty
 	}
 	seg := resultSection(steamScope(t, "events"), state, reason, page, steamEventsDataBytes)
@@ -372,7 +376,8 @@ func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw
 	page, err := ResultObject[steamEventPage](raw)
 	if err != nil || len(raw) > steamEventsDataBytes || page.AppID != steamAppID(t) || page.RequestedLocale != t.Scope.Locale ||
 		len(page.Events) > steamEventsCount+1 || len(page.Diagnostics) > steamEventsCount+2 ||
-		(state == "confirmed_empty") != (len(page.Events) == 0 && len(page.Diagnostics) == 0) {
+		page.Events == nil || state == "confirmed_empty" && (len(page.Events) != 0 || len(page.Diagnostics) != 0 || page.Truncated) ||
+		state == "present" && len(page.Events) == 0 {
 		return nil, nil, errors.New("invalid Store Events page")
 	}
 	seen := make(map[string]bool)

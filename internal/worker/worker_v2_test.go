@@ -352,7 +352,7 @@ func TestWorkerLocalLimitsRespectCooldown(t *testing.T) {
 	if err := rate.loadStore(state, "local-test"); err != nil {
 		t.Fatal(err)
 	}
-	key := rateKey{group: "test", class: provider.WebHTTP}
+	key := rateKey{group: "test", class: provider.SteamStorefront}
 	policy := protocol.Policy{Requests: 100, WindowSeconds: 1, Burst: 1, Concurrency: 1}
 	rate.setup(key, policy)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -377,6 +377,39 @@ func TestWorkerLocalLimitsRespectCooldown(t *testing.T) {
 	restarted.setup(key, policy)
 	if _, err := restarted.reserve(ctx, key, "different.example.com"); !errors.Is(err, egress.ErrDeferred) {
 		t.Fatalf("Worker restart lost active cooldown, error %v", err)
+	}
+}
+
+func TestWebRefusalsOnlyAffectCurrentWork(t *testing.T) {
+	rate := newLocalRates()
+	key := rateKey{group: "test", class: provider.WebHTTP}
+	policy := protocol.Policy{Requests: 1000, WindowSeconds: 1, Burst: 2, Concurrency: 1, CooldownSeconds: 60}
+	rate.setup(key, policy)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	for _, usage := range []provider.Usage{{Outcome: "denied"}, {Outcome: "throttled", RetryAfter: 10 * time.Second}} {
+		totals := &usageTotals{}
+		done, err := rate.reserve(ctx, key, "blocked.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(usage)
+		totals.complete(key.class, policy, usage)
+		if totals.available(2) != (usage.Outcome == "denied") || totals.retryAfter != usage.RetryAfter {
+			t.Fatalf("incorrect Work retry state after %s", usage.Outcome)
+		}
+		other, err := rate.reserve(ctx, key, "other.example.com")
+		if err != nil {
+			t.Fatalf("%s blocked another website: %v", usage.Outcome, err)
+		}
+		other(provider.Usage{})
+	}
+
+	robots := (&usageTotals{}).submission(protocol.Assignment{Class: provider.WebHTTP},
+		provider.Result{State: "failed", Code: "robots_blocked"})
+	if robots.Deferred || robots.Requests != 0 || robots.Result.Code != "robots_blocked" {
+		t.Fatal("cached Robots refusal must complete without a network request")
 	}
 }
 

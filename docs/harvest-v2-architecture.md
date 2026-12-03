@@ -18,7 +18,17 @@ receipt together. Retried receipts do not apply results twice.
 Markets and languages are independent of product region and physical egress.
 Steam uses the configured INTL set. Web content can use Auto. A fixed Web
 region or set constrains retries. Recent success influences route selection.
-Denial, throttling, certificate validation and Robots retain their own semantics.
+Web 401 and 403 are observations of the individual site. A 429 stops the
+current attempt and can retry after the greater of Retry-After and the policy
+retry delay. Steam and other shared upstreams retain group and account
+cooldowns. Cached Robots denials finish the Work without sending a request.
+
+Transient upstream responses, resolver SERVFAIL and interrupted reads can
+retry within the same Work. The next attempt observes the existing scope,
+attempt limit and actual Work window. A server 5xx confirms reachability
+and does not degrade the proxy. Web keeps the observed HTTP status and
+usable sections from each attempt. Players retries need time left in the
+original hourly slot.
 
 The SQL ledger attributes requests to the group and shared quota windows
 containing `reserved_at`. Unsettled grants count against concurrent slots
@@ -44,7 +54,10 @@ compatible reusable evidence.
 
 The static Provider definitions own source and condition normalization, request
 class, maximum use, execution and result section coverage. The egress
-session mediates upstream traffic. A bounded HTML body can still yield valid
+session mediates upstream traffic. Proxy paths resolve hostnames through
+the selected proxy before dialing vetted addresses. Direct paths use the
+Worker's resolver. Active proxy connection checks have a three-second
+deadline and probe up to eight endpoints concurrently. A bounded HTML body can still yield valid
 head, HTTP or TLS evidence. Unobserved fields retain their last known good values.
 
 ## Evidence retained by consumers
@@ -55,6 +68,12 @@ movie links. StoreBrowse retains distinct original and 2× artwork slots. A
 movie can supply MP4, WebM, DASH or HLS without having to supply all of them.
 The Store Events projector distinguishes article evidence from interaction
 counts and identifies real language independently of requested localization.
+A rejected or truncated page with valid articles is partial and publishes
+those articles. A page with no valid articles and parse errors fails. An
+explicitly empty page is confirmed empty and leaves earlier articles intact.
+Assets, media and rich details retain their incompleteness in the payload.
+A partial observation can establish current evidence and is also available
+incrementally. Partial evidence cannot replace complete current evidence.
 
 Web follows bounded same-site and canonical redirects and verifies public
 addresses on each network hop. HTML title, descriptions, icon references and

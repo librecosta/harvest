@@ -281,6 +281,9 @@ func (s *Session) loadRobots(page *http.Request, host string) (robotsEvidence, e
 		}
 	}
 	defer res.Body.Close()
+	if TemporaryStatus(res.StatusCode) {
+		return robotsEvidence{}, ErrUpstreamUnavailable
+	}
 	switch res.StatusCode {
 	case http.StatusNotFound, http.StatusGone:
 		return robotsEvidence{Status: "missing"}, nil
@@ -292,6 +295,9 @@ func (s *Session) loadRobots(page *http.Request, host string) (robotsEvidence, e
 		return robotsEvidence{}, ErrUpstreamThrottled
 	case http.StatusOK:
 		raw, err := ReadBounded(res, 512<<10, false)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBodyInterrupted) {
+			return robotsEvidence{}, err
+		}
 		if err == nil {
 			value, err := parseRobots(raw)
 			if err == nil {

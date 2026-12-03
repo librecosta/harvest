@@ -73,6 +73,7 @@ type HarvestV2CurrentResult struct {
 	EgressRegion string
 	Position     int64
 	EgressGroup  string
+	Partial      bool
 }
 
 type HarvestV2NetworkAccount struct {
@@ -257,6 +258,8 @@ type HarvestV2RunSource struct {
 type HarvestV2SourceMember struct {
 	ProductSourceID    uuid.UUID
 	CanonicalSourceKey string
+	DnsKey             *string
+	RdapKey            *string
 }
 
 type HarvestV2SourceRoute struct {

@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,8 +94,39 @@ func TestTruncatedSteamSectionProtectsCurrentResult(t *testing.T) {
 		{"rich_details", `{"invalid":["about"]}`, true},
 	} {
 		section := provider.Section{Kind: tt.kind, State: "present", Data: jsontext.Value(tt.data)}
-		if partial, err := partialSection("steam", section); err != nil || partial != tt.want {
-			t.Errorf("partial decision for %s %s: got %v, want %v; %v", tt.kind, tt.data, partial, tt.want, err)
+		if partial := provider.SteamSectionPartial(section); partial != tt.want {
+			t.Errorf("partial decision for %s %s: got %v, want %v", tt.kind, tt.data, partial, tt.want)
 		}
+	}
+}
+
+func TestRetryWindowAndUpstreamAttribution(t *testing.T) {
+	now := time.Now()
+	feedback := RouteFeedback{RetrySeconds: 4, RetryAfter: 10}
+	if got := retryWithinWork(now, now.Add(20*time.Second), 1, 2, feedback); got != 10 {
+		t.Fatalf("retry ignored Retry-After: %d", got)
+	}
+	if retryWithinWork(now, now.Add(13*time.Second), 1, 2, feedback) != 0 ||
+		retryWithinWork(now, now.Add(time.Minute), 2, 2, feedback) != 0 {
+		t.Fatal("retry escaped Work time or attempt limit")
+	}
+	for _, code := range []string{"upstream_unavailable", "upstream_throttled", "resolver_servfail", "body_timeout", "body_interrupted"} {
+		if !temporaryFailure(code, "response_body") || routeFailure(code, "response_headers") {
+			t.Errorf("%s must retry without lowering route quality", code)
+		}
+	}
+	if temporaryFailure("upstream_forbidden", "") || temporaryFailure("robots_blocked", "") ||
+		!routeFailure("proxy_unavailable", "proxy_connect") {
+		t.Fatal("incorrect business and proxy outcome classification")
+	}
+}
+
+func TestSiteDomainWorkKeys(t *testing.T) {
+	sources := []string{"https://one.example.co.uk", "https://two.example.co.uk:8443",
+		"https://site.github.io", "http://1.1.1.1", "https://[2606:4700:4700::1111]"}
+	dns, rdap := kindSources("web.dns", sources), kindSources("web.rdap", sources)
+	if !slices.Equal(dns, []string{"one.example.co.uk", "two.example.co.uk", "site.github.io"}) ||
+		!slices.Equal(rdap, []string{"example.co.uk", "github.io"}) {
+		t.Fatalf("unexpected DNS or RDAP Work keys: %v %v", dns, rdap)
 	}
 }

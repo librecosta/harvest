@@ -131,8 +131,8 @@ func TestSteamAssetsProjectionAndSemanticHash(t *testing.T) {
 		}
 		body := storeBrowseFixture(`"item_type":0,"id":440,"success":1`, `"assets":`+string(raw))
 		res := assetsResponse(t, task, 200, body)
-		if res.State != "succeeded" {
-			t.Fatalf("projection failed: %s", res.Code)
+		if res.State != "partial" {
+			t.Fatalf("projection should be partial with an invalid asset: %s", res.Code)
 		}
 		seg := res.Sections[0]
 		_, semantic, err := normalizeSteamAssets(task, SectionScope{Kind: seg.Kind, Dimensions: seg.Dimensions}, seg.State, seg.Data)
@@ -144,7 +144,7 @@ func TestSteamAssetsProjectionAndSemanticHash(t *testing.T) {
 	}
 	seg, first, hash := run(task, assetFields)
 	_, again, repeatHash := run(task, assetFields)
-	if len(first.Assets) != 16 || !bytes.Equal(hash, repeatHash) || first.Truncated || !reflect.DeepEqual(first.Assets[0].ID, again.Assets[0].ID) {
+	if len(first.Assets) != 16 || !bytes.Equal(hash, repeatHash) || !first.Truncated || !reflect.DeepEqual(first.Assets[0].ID, again.Assets[0].ID) {
 		t.Fatal("publication lost valid assets or collection time contaminated its semantic projection")
 	}
 	capsule, hero, logo := first.Assets[0], first.Assets[1], first.Assets[2]
@@ -245,7 +245,7 @@ func TestSteamAssetsOutputBudget(t *testing.T) {
 		for i := range payload {
 			payload[i].URL += strings.Repeat("a", tc.padding)
 		}
-		got, n, wire := fitSteamAssets(seg, 440, payload)
+		got, n, wire := fitSteamAssets(seg, 440, payload, false)
 		set, err := ResultObject[steamAssetSet](got.Data)
 		if err != nil || n != tc.max || wire > 32<<10 || !set.Truncated || !reflect.DeepEqual(set.Assets, payload[:n]) {
 			t.Fatalf("budget lost a complete ordered candidate, count=%d size=%d err=%v", n, wire, err)
@@ -267,7 +267,7 @@ func TestSteamAssetsExactEncodedSegmentLimit(t *testing.T) {
 		rows = append(rows, steamAsset{ID: steamAssetID(440, slot.primary, "en", link), Type: slot.kind, Slot: slot.primary,
 			Family: slot.family, URL: link, Locale: "en", Source: steamBrowseSurface, ObservedAt: seg.ObservedAt})
 	}
-	_, count, wire := fitSteamAssets(seg, 440, rows)
+	_, count, wire := fitSteamAssets(seg, 440, rows, false)
 	if count != len(rows) || wire >= steamSegmentBytes {
 		t.Fatal("baseline does not fit")
 	}
@@ -278,7 +278,7 @@ func TestSteamAssetsExactEncodedSegmentLimit(t *testing.T) {
 		rows[i].ID = steamAssetID(440, rows[i].Slot, "en", rows[i].URL)
 		remaining -= extra
 	}
-	exact, count, wire := fitSteamAssets(seg, 440, rows)
+	exact, count, wire := fitSteamAssets(seg, 440, rows, false)
 	if count != len(rows) || wire != steamSegmentBytes {
 		t.Fatalf("exact fixture: count=%d, wire=%d", count, wire)
 	}
@@ -288,7 +288,7 @@ func TestSteamAssetsExactEncodedSegmentLimit(t *testing.T) {
 	last := &rows[len(rows)-1]
 	last.URL = strings.TrimSuffix(last.URL, ".jpg") + "a.jpg"
 	last.ID = steamAssetID(440, last.Slot, "en", last.URL)
-	bounded, count, wire := fitSteamAssets(seg, 440, rows)
+	bounded, count, wire := fitSteamAssets(seg, 440, rows, false)
 	v, err := ResultObject[steamAssetSet](bounded.Data)
 	if err != nil || count != len(rows)-1 || wire >= steamSegmentBytes || !v.Truncated {
 		t.Fatalf("one extra byte must drop a complete candidate, got %d %d %v", count, wire, err)

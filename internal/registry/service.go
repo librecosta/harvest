@@ -273,11 +273,23 @@ func (s *Service) replaceMembers(ctx context.Context, source q.HarvestV2ProductS
 		if current.Revision != source.Revision || current.SyncVersion != source.SyncVersion {
 			return errSyncSuperseded
 		}
+		if source.Provider == "web" {
+			// RDAP fanout and its result positions must see a complete membership.
+			if _, err := db.LockResultHead(ctx, source.Provider); err != nil {
+				return err
+			}
+		}
 		removed, err := db.RemoveMissingSourceMembers(ctx, q.RemoveMissingSourceMembersParams{SourceID: source.ID, Keys: keys})
 		if err != nil {
 			return err
 		}
-		added, err := db.AddSourceMembers(ctx, q.AddSourceMembersParams{SourceID: source.ID, Keys: keys})
+		dns, rdap := make([]string, len(keys)), make([]string, len(keys))
+		if source.Provider == "web" {
+			for i, key := range keys {
+				dns[i], rdap[i] = provider.WebDomainKeys(key)
+			}
+		}
+		added, err := db.AddSourceMembers(ctx, q.AddSourceMembersParams{SourceID: source.ID, Keys: keys, DnsKeys: dns, RdapKeys: rdap})
 		if err != nil {
 			return err
 		}

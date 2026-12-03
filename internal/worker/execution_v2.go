@@ -19,7 +19,8 @@ import (
 type usageTotals struct {
 	mu           sync.Mutex
 	requests     int
-	cooldown     time.Duration
+	retryAfter   time.Duration
+	halted       bool
 	latency      time.Duration
 	failureStage string
 	started      time.Time
@@ -30,13 +31,13 @@ type usageTotals struct {
 func (u *usageTotals) available(limit int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.requests < limit && u.cooldown == 0
+	return u.requests < limit && !u.halted
 }
 
 func (u *usageTotals) countIfAvailable(limit int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.requests >= limit || u.cooldown > 0 {
+	if u.requests >= limit || u.halted {
 		return false
 	}
 	u.requests++
@@ -46,7 +47,7 @@ func (u *usageTotals) countIfAvailable(limit int) bool {
 	return true
 }
 
-func (u *usageTotals) complete(policy protocol.Policy, usage provider.Usage) {
+func (u *usageTotals) complete(class string, policy protocol.Policy, usage provider.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.latency += usage.Latency
@@ -54,14 +55,20 @@ func (u *usageTotals) complete(policy protocol.Policy, usage provider.Usage) {
 	if usage.FailureStage != "" {
 		u.failureStage = usage.FailureStage
 	}
-	u.cooldown = max(u.cooldown, usageCooldown(policy, usage))
+	cooldown := sharedCooldown(class, policy, usage)
+	if usage.Outcome == "throttled" {
+		u.halted = true
+		u.retryAfter = max(u.retryAfter, usage.RetryAfter)
+	}
+	u.halted = u.halted || cooldown > 0
+	u.retryAfter = max(u.retryAfter, cooldown)
 }
 
 func (u *usageTotals) submission(a protocol.Assignment, result provider.Result) protocol.Submission {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	retry := int(u.cooldown / time.Second)
-	if u.cooldown%time.Second != 0 {
+	retry := int(u.retryAfter / time.Second)
+	if u.retryAfter%time.Second != 0 {
 		retry++
 	}
 	retry = min(retry, math.MaxInt32)
@@ -147,7 +154,7 @@ func (r *runtime) collect(ctx context.Context, req provider.Request, a protocol.
 			}
 			return func(used provider.Usage) {
 				release(used)
-				usage.complete(a.Policy, used)
+				usage.complete(a.Class, a.Policy, used)
 				if used.Outcome == "transport" && used.FailureStage != "" {
 					r.log.Warn("upstream transport failed", "work_id", a.Work.ID, "kind", a.Work.Kind,
 						"egress_group", a.Group, "stage", used.FailureStage, "latency_ms", used.Latency.Milliseconds())

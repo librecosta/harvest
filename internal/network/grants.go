@@ -321,7 +321,7 @@ func (s *Service) Settle(ctx context.Context, tx pgx.Tx, input SettleInput) (Gra
 	if used+unused > row.Requests {
 		return Grant{}, ErrInvalid
 	}
-	if retry > 0 {
+	if retry > 0 && row.Class != provider.WebHTTP {
 		if err := applyCooldown(ctx, q, row, time.Duration(retry)*time.Second); err != nil {
 			return Grant{}, err
 		}

@@ -121,12 +121,15 @@ func acquireHTTP(ctx context.Context, task SourceRequest, client egress.Client) 
 		case res.StatusCode >= 300 && res.StatusCode < 400:
 			code = "redirect_not_followed"
 		case res.StatusCode >= 400:
-			code = "upstream_unavailable"
+			code = "http_error"
 		case !htmlType:
 			code = "non_html"
 		default:
 			page, code = parseHTTPPage(scopes[1], res, body, value.BodyIssue, signals, task.ExternalKey)
 		}
+	}
+	if code == "body_timeout" || code == "body_interrupted" {
+		value.Truncated, value.BodyState, value.BodyIssue = true, "incomplete", code
 	}
 	if redirectErr := egress.ResponseRedirectError(res); redirectErr != nil {
 		code = webNetworkCode(redirectErr)
@@ -222,6 +225,9 @@ func parseHTTPPage(scope SectionScope, res *http.Response, body []byte, issue st
 		value.AssetCandidates[i].Fetchable = approvedAsset(origin, value.AssetCandidates[i])
 	}
 	value.SemanticSHA256 = pageHash(value.pageFacts)
+	if issue == "body_timeout" || issue == "body_interrupted" {
+		return webSegment(scope, "present", "", value), issue
+	}
 	if value.MetadataScope == "prefix" {
 		if issue == "" {
 			issue = "html_prefix"

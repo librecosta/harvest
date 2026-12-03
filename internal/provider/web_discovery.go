@@ -55,8 +55,6 @@ func discoveryStatus(status int) string {
 		return "source_missing"
 	case status >= 300 && status < 400:
 		return "source_redirect"
-	case status >= 500:
-		return "upstream_unavailable"
 	default:
 		return "source_invalid"
 	}

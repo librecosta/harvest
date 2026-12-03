@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -183,7 +184,34 @@ func steamResult(code string, segments ...Section) Result {
 	for i := range segments {
 		scopes[i] = SectionScope{Kind: segments[i].Kind, Dimensions: segments[i].Dimensions}
 	}
-	return webResult(scopes, code, segments...)
+	result := webResult(scopes, code, segments...)
+	if result.State == "succeeded" && slices.ContainsFunc(segments, SteamSectionPartial) {
+		result.State, result.Code = "partial", "incomplete"
+	}
+	return result
+}
+
+// SteamSectionPartial identifies usable Steam evidence with incomplete coverage.
+func SteamSectionPartial(s Section) bool {
+	if s.State != "present" {
+		return false
+	}
+	switch s.Kind {
+	case "assets":
+		value, _ := ResultObject[steamAssetSet](s.Data)
+		return value.Truncated
+	case "media":
+		value, _ := ResultObject[steamMediaV2](s.Data)
+		return value.Truncated != nil && *value.Truncated
+	case "rich_details":
+		value, _ := ResultObject[steamRichDetails](s.Data)
+		return len(value.Truncated) != 0 || len(value.Invalid) != 0
+	case "events":
+		value, _ := ResultObject[steamEventPage](s.Data)
+		return value.Truncated || len(value.Diagnostics) != 0
+	default:
+		return false
+	}
 }
 
 func steamFailed(t SourceRequest, code string, sections ...string) Result {
@@ -202,6 +230,8 @@ func steamError(err error) string {
 		return "upstream_blocked"
 	case errors.Is(err, egress.ErrBudget):
 		return "source_incomplete"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, egress.ErrBodyInterrupted):
+		return webNetworkCode(err)
 	case errors.Is(err, errSteamJSON), errors.Is(err, egress.ErrResponse):
 		return "source_invalid"
 	}
@@ -211,8 +241,8 @@ func steamError(err error) string {
 			return code
 		}
 		switch {
-		case api.StatusCode >= 500:
-			return "upstream_unavailable"
+		case api.StatusCode >= 400:
+			return "http_error"
 		case api.StatusCode >= 300 && api.StatusCode < 400:
 			return "source_redirect"
 		case api.Kind == steam.ErrorKindDecode:

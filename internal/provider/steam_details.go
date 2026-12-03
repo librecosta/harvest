@@ -25,7 +25,7 @@ type steamStorePresence struct {
 		RequiredAge jsontext.Value  `json:"required_age"`
 		Platforms   *steamPlatforms `json:"platforms"`
 		Release     *steamRelease   `json:"release_date"`
-		Price       *steamAmounts   `json:"price_overview"`
+		Price       jsontext.Value  `json:"price_overview"`
 	} `json:"data"`
 }
 
@@ -197,16 +197,20 @@ func acquireSteamDetails(ctx context.Context, t SourceRequest, network egress.Cl
 	if metadata.Name != "" {
 		detail = steamSegment(t, "details", "", metadata)
 	}
+	var amounts *steamAmounts
+	badPrice := len(known.Price) != 0 && (json.Unmarshal(known.Price, &amounts) != nil || amounts != nil && !validSteamAmounts(amounts))
 	price := steamSegment(t, "price", "price_unavailable", nil)
 	switch {
-	case known.IsFree != nil && *known.IsFree && (known.Price == nil || validSteamAmounts(known.Price) && *known.Price.Final == 0):
+	case badPrice:
+		price = steamSegment(t, "price", "source_invalid", nil)
+	case known.IsFree != nil && *known.IsFree && (amounts == nil || *amounts.Final == 0):
 		price = steamSegment(t, "price", "", steamPrice{steamSource: source, State: "free"})
-	case (known.IsFree == nil || !*known.IsFree) && validSteamAmounts(known.Price):
+	case (known.IsFree == nil || !*known.IsFree) && amounts != nil:
 		state := "priced"
-		if *known.Price.Final == 0 {
+		if *amounts.Final == 0 {
 			state = "zero_price"
 		}
-		price = steamSegment(t, "price", "", steamPrice{steamSource: source, State: state, Amounts: known.Price})
+		price = steamSegment(t, "price", "", steamPrice{steamSource: source, State: state, Amounts: amounts})
 	case known.Release != nil && known.Release.ComingSoon != nil && *known.Release.ComingSoon:
 		price = steamSegment(t, "price", "price_unreleased", nil)
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"maps"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/librecosta/harvest/internal/database/queries"
+	"github.com/librecosta/harvest/internal/egress"
 	"github.com/librecosta/harvest/internal/provider"
 	"github.com/librecosta/harvest/internal/results"
 )
@@ -131,12 +131,12 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 			if feedback.Used > 0 {
 				attempts = 1
 			}
-			requeued, err := recordRouteFeedback(ctx, q, row, scope, trustedGroup, validated, *feedback)
+			retryDelay, err := recordRouteFeedback(ctx, q, row, scope, trustedGroup, validated, *feedback)
 			if err != nil {
 				return err
 			}
-			if requeued {
-				workState, retrySeconds = "pending", int32(max(1, feedback.RetrySeconds))
+			if retryDelay > 0 {
+				workState, retrySeconds = "pending", retryDelay
 				if feedback.RequestWindowClosed {
 					code := "request_budget_window_closed"
 					reason = &code
@@ -183,14 +183,19 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 }
 
 func recordRouteFeedback(ctx context.Context, q *queries.Queries, row queries.LockWorkReceiptFenceRow,
-	scope Scope, group string, result provider.Result, feedback RouteFeedback) (bool, error) {
+	scope Scope, group string, result provider.Result, feedback RouteFeedback) (int32, error) {
 	outcome := ""
-	retry := feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded" && transportFailure(result.Code, feedback.FailureStage)
-	if retry && !feedback.RequestWindowClosed && result.Code != "request_window_closed" {
-		outcome = "transport_failure"
-	} else if feedback.Used > 0 && (result.State == "succeeded" || result.Code == "source_missing" ||
-		slices.ContainsFunc(result.Sections, func(section provider.Section) bool { return section.Kind == "http" && section.State == "present" })) {
-		outcome = "reachable"
+	if feedback.Used > 0 {
+		switch {
+		case routeFailure(result.Code, feedback.FailureStage) && !feedback.RequestWindowClosed:
+			outcome = "transport_failure"
+		case result.State == "succeeded", result.Code == "source_missing", result.Code == "upstream_unavailable",
+			result.Code == "resolver_servfail", result.Code == "upstream_throttled",
+			result.Code == "upstream_unauthorized", result.Code == "upstream_forbidden",
+			feedback.FailureStage == "response_body",
+			slices.ContainsFunc(result.Sections, func(section provider.Section) bool { return section.Kind == "http" && section.State == "present" }):
+			outcome = "reachable"
+		}
 	}
 	if outcome != "" {
 		err := q.RecordSourceRoute(ctx, queries.RecordSourceRouteParams{
@@ -198,43 +203,64 @@ func recordRouteFeedback(ctx context.Context, q *queries.Queries, row queries.Lo
 			EgressGroup: group, Outcome: outcome, LatencyMillis: feedback.LatencyMillis,
 		})
 		if err != nil {
-			return false, err
+			return 0, err
 		}
 	}
-	// The next claim and grant enforce the original region or egress set.
-	retry = (retry || feedback.RequestWindowClosed && feedback.Used > 0 && feedback.RetryAfter == 0 && result.State != "succeeded") && row.AttemptLimit != nil
-	if retry {
+	// A new grant must still match the original scope and fit the Work window.
+	var retryDelay int32
+	if feedback.Used > 0 && row.AttemptLimit != nil && result.State != "succeeded" &&
+		(temporaryFailure(result.Code, feedback.FailureStage) || feedback.RequestWindowClosed && result.Code == "network_quota_deferred") {
 		previous, err := q.CountWorkNetworkAttempts(ctx, queries.CountWorkNetworkAttemptsParams{WorkID: row.ID, Generation: row.LeaseGeneration})
 		if err != nil {
-			return false, err
+			return 0, err
 		}
 		now, err := q.CollectionClock(ctx)
 		if err != nil {
-			return false, err
+			return 0, err
 		}
-		retry = previous+1 < int64(*row.AttemptLimit) && row.WindowEnd.After(now.Add(time.Duration(max(1, feedback.RetrySeconds)+3)*time.Second))
+		retryDelay = retryWithinWork(now, row.WindowEnd, previous+1, *row.AttemptLimit, feedback)
 	}
 	code := result.Code
 	if feedback.RequestWindowClosed && result.State != "succeeded" {
 		code = "request_budget_window_closed"
 	}
 	err := q.RecordNetworkRouteDiagnostic(ctx, queries.RecordNetworkRouteDiagnosticParams{
-		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: code, Reassigned: retry,
+		ID: feedback.GrantID, FailureStage: feedback.FailureStage, ResultCode: code, Reassigned: retryDelay > 0,
 	})
-	return retry, err
+	return retryDelay, err
 }
 
-func transportFailure(code, stage string) bool {
+func retryWithinWork(now, end time.Time, attempts int64, limit int32, feedback RouteFeedback) int32 {
+	delay := max(1, feedback.RetrySeconds, feedback.RetryAfter)
+	if attempts >= int64(limit) || !end.After(now.Add((time.Duration(delay)+3)*time.Second)) {
+		return 0
+	}
+	return int32(delay)
+}
+
+func temporaryFailure(code, stage string) bool {
 	switch code {
-	case "transport_error", "timeout", "proxy_unavailable", "resolver_unavailable", "request_window_closed", "body_timeout", "body_interrupted":
+	case "transport_error", "timeout", "proxy_unavailable", "resolver_unavailable",
+		"request_window_closed", "body_timeout", "body_interrupted",
+		"upstream_unavailable", "upstream_throttled", "resolver_servfail":
 		return true
-	case "incomplete":
-		return stage == "response_body"
-	case "upstream_unavailable", "robots_unavailable":
+	case "incomplete", "robots_unavailable", "rdap_bootstrap_unavailable":
 		return stage != ""
 	default:
 		return false
 	}
+}
+
+func routeFailure(code, stage string) bool {
+	switch stage {
+	case "connection", "dns", "proxy_connect", "tls_handshake", "request_write", "response_headers":
+		switch code {
+		case "transport_error", "proxy_unavailable", "resolver_unavailable", "timeout", "incomplete",
+			"robots_unavailable", "rdap_bootstrap_unavailable":
+			return true
+		}
+	}
+	return false
 }
 
 func terminalOutcome(result provider.Result) (state string, reason *string) {
@@ -273,16 +299,21 @@ func submission(req provider.Request, result provider.Result, region string) ([]
 		Provider, Kind, Key, State, Code, Region string
 		Sections                                 []semanticSection
 	}{Provider: req.Provider, Kind: req.Kind, Key: req.Key, State: result.State, Code: result.Code, Region: region}
+	sourceKey := req.Key
+	if req.Kind == "web.rdap" {
+		var err error
+		sourceKey, err = egress.RegistrableDomain(req.Key)
+		if err != nil {
+			return nil, [32]byte{}, ErrInvalid
+		}
+	}
 	effects := make([]results.Effect, 0, len(result.Sections))
 	for _, section := range result.Sections {
 		condition, err := resultCondition(req, section, region)
 		if err != nil {
 			return nil, [32]byte{}, err
 		}
-		partial, err := partialSection(req.Provider, section)
-		if err != nil {
-			return nil, [32]byte{}, err
-		}
+		partial := req.Provider == "steam" && provider.SteamSectionPartial(section)
 		hash := section.SemanticHash
 		if hash == "" && len(section.Data) != 0 {
 			data := section.Data.Clone()
@@ -300,7 +331,7 @@ func submission(req provider.Request, result provider.Result, region string) ([]
 		if section.Data.Kind() != '{' && section.Data.Kind() != '[' || section.SemanticHash == "" {
 			return nil, [32]byte{}, ErrInvalid
 		}
-		effect := results.Effect{SourceKey: req.Key, Section: section.Kind, ConditionKey: condition,
+		effect := results.Effect{SourceKey: sourceKey, Section: section.Kind, ConditionKey: condition,
 			EgressRegion: region, Data: section.Data, SemanticHash: section.SemanticHash, ObservedAt: section.ObservedAt, Partial: partial,
 			Confirm: confirmsFacts(req.Provider, section.Kind),
 			Sample:  req.Provider == "steam" && section.Kind == "players" || req.Provider == "web" && section.Kind == "http"}
@@ -342,30 +373,4 @@ func resultCondition(req provider.Request, section provider.Section, region stri
 	}
 	data, err := json.Marshal(dimensions, json.Deterministic(true))
 	return string(data), err
-}
-
-func partialSection(provider string, section provider.Section) (bool, error) {
-	if provider != "steam" || section.State != "present" {
-		return false, nil
-	}
-	switch section.Kind {
-	case "assets", "events", "media", "rich_details":
-		var coverage struct {
-			Truncated jsontext.Value `json:"truncated"`
-			Invalid   []string       `json:"invalid"`
-		}
-		if err := json.Unmarshal(section.Data, &coverage); err != nil {
-			return false, ErrInvalid
-		}
-		if coverage.Truncated.Kind() == '[' {
-			var fields []string
-			if err := json.Unmarshal(coverage.Truncated, &fields); err != nil {
-				return false, ErrInvalid
-			}
-			return len(fields) != 0 || len(coverage.Invalid) != 0, nil
-		}
-		return coverage.Truncated.Kind() == 't' || len(coverage.Invalid) != 0, nil
-	default:
-		return false, nil
-	}
 }

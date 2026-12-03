@@ -12,18 +12,30 @@ import (
 )
 
 const addSourceMembers = `-- name: AddSourceMembers :execrows
-INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key)
-SELECT $1::uuid, unnest($2::text[])
-ON CONFLICT (product_source_id, canonical_source_key) DO NOTHING
+INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, dns_key, rdap_key)
+SELECT $1::uuid, member.key,
+    nullif(($2::text[])[member.ordinality], ''),
+    nullif(($3::text[])[member.ordinality], '')
+FROM unnest($4::text[]) WITH ORDINALITY AS member(key, ordinality)
+ON CONFLICT (product_source_id, canonical_source_key) DO UPDATE SET
+    dns_key = EXCLUDED.dns_key, rdap_key = EXCLUDED.rdap_key
+WHERE (source_members.dns_key, source_members.rdap_key) IS DISTINCT FROM (EXCLUDED.dns_key, EXCLUDED.rdap_key)
 `
 
 type AddSourceMembersParams struct {
 	SourceID uuid.UUID
+	DnsKeys  []string
+	RdapKeys []string
 	Keys     []string
 }
 
 func (q *Queries) AddSourceMembers(ctx context.Context, arg AddSourceMembersParams) (int64, error) {
-	result, err := q.db.Exec(ctx, addSourceMembers, arg.SourceID, arg.Keys)
+	result, err := q.db.Exec(ctx, addSourceMembers,
+		arg.SourceID,
+		arg.DnsKeys,
+		arg.RdapKeys,
+		arg.Keys,
+	)
 	if err != nil {
 		return 0, err
 	}

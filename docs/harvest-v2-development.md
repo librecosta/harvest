@@ -25,8 +25,8 @@ task dev:worker WORKER_CONFIG=conf/worker-02.yaml
 task migrate ACTION=status MIGRATE_WITH=conf/migrate.yaml
 ```
 
-`db/migrations/00001_harvest.sql` initializes PostgreSQL, tracked in
-`public.harvest_goose`. Apply schema changes with the migration command.
+The migration command applies the bundled SQL and Go migrations, tracked
+in `public.harvest_goose`. Use it to apply schema and data changes.
 Center checks the schema on startup. Use a database-only migration YAML with
 the migration role where provisioned.
 

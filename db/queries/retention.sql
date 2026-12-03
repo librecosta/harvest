@@ -42,10 +42,9 @@ WITH candidates AS (
           SELECT FROM harvest_v2.source_members m
           JOIN harvest_v2.product_sources p ON p.id = m.product_source_id
           WHERE p.provider = r.provider AND p.revoked_at IS NULL
-            AND (m.canonical_source_key = r.source_key OR (
-                r.provider = 'web' AND r.section IN ('dns', 'rdap') AND
-                split_part(split_part(split_part(m.canonical_source_key, '://', 2), '/', 1), ':', 1) = r.source_key
-            ))
+            AND (CASE WHEN r.provider = 'web' AND r.section = 'dns' THEN m.dns_key
+                      WHEN r.provider = 'web' AND r.section = 'rdap' THEN m.rdap_key
+                      ELSE m.canonical_source_key END) = r.source_key
       )
       AND NOT EXISTS (
           SELECT FROM harvest_v2.run_sources m

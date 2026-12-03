@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"golang.org/x/net/idna"
+
+	"github.com/librecosta/harvest/internal/egress"
 )
 
 // SourceNormalizer is shared by inventory and collection definitions.
@@ -23,6 +25,21 @@ func SourceNormalizer(provider, resource string) func(string) (string, error) {
 	default:
 		return nil
 	}
+}
+
+// WebDomainKeys expands a normalized Web origin to its DNS and RDAP identities.
+// Empty keys mean the corresponding domain operation does not apply.
+func WebDomainKeys(origin string) (dns, rdap string) {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return "", ""
+	}
+	dns, err = domain(u.Hostname())
+	if err != nil {
+		return "", ""
+	}
+	rdap, _ = egress.RegistrableDomain(dns)
+	return dns, rdap
 }
 
 func steamApp(key string) (string, error) {

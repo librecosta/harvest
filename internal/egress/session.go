@@ -145,7 +145,7 @@ func (c scopedClient) Do(r *http.Request) (*http.Response, error) {
 }
 
 func safeError(err error) error {
-	for _, safe := range []error{ErrPolicy, ErrBudget, ErrDeferred, ErrUnavailable, ErrResponse, ErrUpstreamBlocked, ErrUpstreamUnauthorized, ErrUpstreamForbidden, ErrUpstreamThrottled, ErrRobotsUnknown, ErrRobotsBlocked, ErrCandidate, ErrBootstrapRequired, ErrBootstrapReady, ErrBootstrapUnavailable, ErrRegistryMissing, ErrTLSName, ErrTLSExpired, ErrTLSUntrusted, ErrTLSVerify, ErrProxy, context.Canceled, context.DeadlineExceeded} {
+	for _, safe := range []error{ErrPolicy, ErrBudget, ErrDeferred, ErrUnavailable, ErrResponse, ErrBodyInterrupted, ErrUpstreamUnavailable, ErrUpstreamBlocked, ErrUpstreamUnauthorized, ErrUpstreamForbidden, ErrUpstreamThrottled, ErrRobotsUnknown, ErrRobotsBlocked, ErrCandidate, ErrBootstrapRequired, ErrBootstrapReady, ErrBootstrapUnavailable, ErrRegistryMissing, ErrTLSName, ErrTLSExpired, ErrTLSUntrusted, ErrTLSVerify, ErrProxy, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, safe) {
 			return safe
 		}
@@ -268,10 +268,10 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 
 		var measured string
 		if !wireStarted.IsZero() && ctx.Err() == nil {
-			if u.Outcome == "transport" || networkErr != nil {
-				measured = "transport_failure"
-			} else if reached {
+			if reached {
 				measured = "ok"
+			} else if u.Outcome == "transport" || networkErr != nil {
+				measured = "transport_failure"
 			}
 		}
 		s.pool.releaseMeasured(path, min(path.maxBytes, metadataBytes+u.Bytes), networkErr, reached, measured, time.Since(wireStarted))
@@ -382,7 +382,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 		cleanup()
 		return nil, ErrUpstreamBlocked
 	}
-	if outcome == "throttled" || outcome == "denied" {
+	if outcome == "throttled" || outcome == "denied" || TemporaryStatus(res.StatusCode) {
 		_ = res.Body.Close()
 		usage := Usage{Outcome: outcome}
 		if outcome == "throttled" {
@@ -408,6 +408,12 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 		_ = body.Close()
 		res.Body = http.NoBody
 		usage := Usage{Outcome: outcome, Bytes: body.read.Load()}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBodyInterrupted) {
+			usage.FailureStage = "response_body"
+			finish(usage, nil, true)
+			cleanup()
+			return nil, err
+		}
 		if err == nil && jsontext.Value(data).IsValid() {
 			usage.Bootstrap = data
 		} else {
@@ -471,6 +477,15 @@ func retryAfterDuration(value string) time.Duration {
 	return 0
 }
 
+// TemporaryStatus reports HTTP errors with established transient semantics.
+func TemporaryStatus(status int) bool {
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
 func classify(status int) string {
 	switch {
 	case status == 429:
@@ -513,7 +528,7 @@ func (b *responseBody) Read(p []byte) (int, error) {
 	if err == io.EOF {
 		b.done(b.status, "")
 	} else if err != nil {
-		err = ErrUnavailable
+		err = ErrBodyInterrupted
 		if b.ctx != nil && b.ctx.Err() != nil {
 			err = b.ctx.Err()
 		}

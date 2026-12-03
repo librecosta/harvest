@@ -14,6 +14,7 @@ import (
 type endpoint struct {
 	cfg       EndpointConfig
 	url       *url.URL
+	resolver  *proxyResolver
 	state     string
 	nextProbe time.Time
 	checkedAt time.Time
@@ -59,7 +60,7 @@ func NewPool(cfg Config) *Pool {
 		if c.Enabled {
 			state = "degraded"
 		}
-		p.endpoints[c.ID] = &endpoint{cfg: c, url: u, state: state}
+		p.endpoints[c.ID] = &endpoint{cfg: c, url: u, resolver: newProxyResolver(u), state: state}
 	}
 	return p
 }
@@ -121,45 +122,56 @@ func (p *Pool) Probe(ctx context.Context) {
 		}
 	}
 	p.mu.Unlock()
+	var group sync.WaitGroup
+	slots := make(chan struct{}, 8)
 	for _, e := range probes {
-		started := time.Now()
-		call, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-		conn, err := dialProxy(call, &net.Dialer{}, e.url, nil)
-		cancel()
-		if err == nil {
-			conn.Close()
-		}
-		p.mu.Lock()
-		e.probing = false
-		now := time.Now()
-		recovered := false
-		// A newer passive failure wins over an older active probe.
-		if !now.Before(e.nextProbe) {
-			switch {
-			case err != nil:
-				e.cooldown(now)
-			case e.state == "healthy":
-				e.nextProbe = now.Add(30 * time.Second)
-			default:
-				recovered = e.state == "cooldown"
-				e.state = "degraded" // one half-open, quota-gated source request
-				e.nextProbe = now.Add(30 * time.Second)
-			}
-		}
-		result := "ok"
-		if err != nil {
-			result = "transport_failure"
-		}
-		if ctx.Err() == nil {
-			e.checkedAt = now.UTC()
-			for _, profile := range p.profiles {
-				if slices.Contains(profile.Endpoints, e.cfg.ID) {
-					p.recordHealth(healthKey{profile.Name, e.cfg.ID, e.url.Scheme, e.cfg.Region, "proxy_connection"}, result, now.Sub(started), recovered)
-				}
-			}
-		}
-		p.mu.Unlock()
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
+			p.probeEndpoint(ctx, e)
+		})
 	}
+	group.Wait()
+}
+
+func (p *Pool) probeEndpoint(ctx context.Context, e *endpoint) {
+	started := time.Now()
+	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	conn, err := dialProxy(call, &net.Dialer{}, e.url, nil)
+	cancel()
+	if err == nil {
+		conn.Close()
+	}
+	p.mu.Lock()
+	e.probing = false
+	now := time.Now()
+	recovered := false
+	// A newer passive failure wins over an older active probe.
+	if ctx.Err() == nil && !now.Before(e.nextProbe) {
+		switch {
+		case err != nil:
+			e.cooldown(now)
+		case e.state == "healthy":
+			e.nextProbe = now.Add(30 * time.Second)
+		default:
+			recovered = e.state == "cooldown"
+			e.state = "degraded" // one half-open, quota-gated source request
+			e.nextProbe = now.Add(30 * time.Second)
+		}
+	}
+	result := "ok"
+	if err != nil {
+		result = "transport_failure"
+	}
+	if ctx.Err() == nil {
+		e.checkedAt = now.UTC()
+		for _, profile := range p.profiles {
+			if slices.Contains(profile.Endpoints, e.cfg.ID) {
+				p.recordHealth(healthKey{profile.Name, e.cfg.ID, e.url.Scheme, e.cfg.Region, "proxy_connection"}, result, now.Sub(started), recovered)
+			}
+		}
+	}
+	p.mu.Unlock()
 }
 
 func (e *endpoint) cooldown(now time.Time) {
@@ -252,8 +264,8 @@ func (p *Pool) reserve(plan Plan, source Source, operation string, wireBudget in
 			target = selected.url
 		}
 		var routedLookup lookupIP
-		if target != nil && source.CanonicalWebRedirect && source.FixtureNetwork == nil {
-			routedLookup = newProxyResolver(target).lookup
+		if selected != nil && !source.Fixture {
+			routedLookup = selected.resolver.lookup
 		}
 		entry.transport = routeTransport(target, source.Fixture, source.FixtureNetwork, routedLookup)
 	}

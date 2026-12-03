@@ -189,6 +189,9 @@ func steamRichSegment(t SourceRequest, raw []byte, responseKey string) Section {
 	}
 	slices.Sort(v.Truncated)
 	slices.Sort(v.Invalid)
+	if !slices.ContainsFunc(v.fields(), func(f steamRichField) bool { return f.present() }) {
+		return steamSegment(t, "rich_details", "source_incomplete", nil)
+	}
 	return steamSegment(t, "rich_details", "", v)
 }
 

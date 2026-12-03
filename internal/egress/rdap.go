@@ -63,12 +63,23 @@ func RegistrableDomain(name string) (string, error) {
 	if !ValidHostPort(&url.URL{Host: name}) {
 		return "", ErrPolicy
 	}
-	_, icann := publicsuffix.PublicSuffix(name)
-	domain, err := publicsuffix.EffectiveTLDPlusOne(name)
-	if !icann || err != nil {
+	if _, err := netip.ParseAddr(name); err == nil {
 		return "", ErrPolicy
 	}
-	return domain, nil
+	// Registry queries use the ICANN boundary, including when a private
+	// suffix (such as github.io) governs subdomain tenancy.
+	for candidate := name; candidate != ""; {
+		suffix, icann := publicsuffix.PublicSuffix(candidate)
+		if icann {
+			prefix := strings.TrimSuffix(name, "."+suffix)
+			if prefix == name {
+				break
+			}
+			return prefix[strings.LastIndexByte(prefix, '.')+1:] + "." + suffix, nil
+		}
+		_, candidate, _ = strings.Cut(suffix, ".")
+	}
+	return "", ErrPolicy
 }
 
 // Bootstrap is a bounded RFC 9224 DNS service map. HTTPS, public-looking
@@ -186,6 +197,9 @@ func (c scopedClient) LookupRDAP(ctx context.Context) (*http.Response, error) {
 	}
 	if res != nil {
 		_ = res.Body.Close()
+		if TemporaryStatus(res.StatusCode) {
+			return res, nil
+		}
 		switch res.StatusCode {
 		case http.StatusOK:
 		case http.StatusTooManyRequests, http.StatusForbidden, http.StatusUnauthorized:

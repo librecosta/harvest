@@ -28,7 +28,7 @@ var webDiagnostics = []string{
 	"tls_name_mismatch", "tls_expired", "tls_untrusted", "tls_verification_failed",
 	"body_incomplete", "html_invalid", "unsupported_encoding",
 	"body_limit", "body_timeout", "body_interrupted", "non_html", "html_prefix", "redirect_not_followed", "http_no_content", "upstream_unauthorized", "upstream_forbidden",
-	"source_missing", "upstream_unavailable",
+	"source_missing", "upstream_unavailable", "http_error",
 	"resolver_unavailable", "resolver_servfail", "resolver_refused", "dns_invalid",
 	"upstream_throttled", "robots_blocked", "robots_unavailable",
 }
@@ -135,7 +135,7 @@ func webResult(scopes []SectionScope, code string, segments ...Section) Result {
 }
 
 func webNetworkCode(err error) string {
-	for _, known := range []error{egress.ErrRobotsBlocked, egress.ErrRobotsUnknown, egress.ErrUpstreamUnauthorized, egress.ErrUpstreamForbidden, egress.ErrUpstreamThrottled, egress.ErrTLSName, egress.ErrTLSExpired, egress.ErrTLSUntrusted, egress.ErrTLSVerify, egress.ErrProxy} {
+	for _, known := range []error{egress.ErrBodyInterrupted, egress.ErrUpstreamUnavailable, egress.ErrRobotsBlocked, egress.ErrRobotsUnknown, egress.ErrUpstreamUnauthorized, egress.ErrUpstreamForbidden, egress.ErrUpstreamThrottled, egress.ErrTLSName, egress.ErrTLSExpired, egress.ErrTLSUntrusted, egress.ErrTLSVerify, egress.ErrProxy} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -219,6 +219,9 @@ func validText(value string, n int) bool {
 }
 
 func webStatusCode(status int) string {
+	if egress.TemporaryStatus(status) {
+		return "upstream_unavailable"
+	}
 	switch status {
 	case http.StatusTooManyRequests:
 		return "upstream_throttled"

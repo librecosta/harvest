@@ -81,7 +81,7 @@ func (l *localRates) reserve(ctx context.Context, key rateKey, host string) (fun
 		l.mu.Lock()
 		g := l.groups[key]
 		now := time.Now()
-		if l.failed || g == nil || now.Before(g.cooldown) {
+		if l.failed || g == nil || key.class != provider.WebHTTP && now.Before(g.cooldown) {
 			l.mu.Unlock()
 			return nil, egress.ErrDeferred
 		}
@@ -138,7 +138,7 @@ func (l *localRates) complete(key rateKey, g *groupRate, host string, usage prov
 	defer l.mu.Unlock()
 	g.inFlight--
 	delete(l.hosts, host)
-	if cooldown := usageCooldown(g.policy, usage); cooldown > 0 {
+	if cooldown := sharedCooldown(key.class, g.policy, usage); cooldown > 0 {
 		now := time.Now()
 		deadline := now.Add(cooldown)
 		if deadline.After(g.cooldown) {
@@ -167,7 +167,10 @@ func requestHost(trip provider.RoundTrip) string {
 	return u.Hostname()
 }
 
-func usageCooldown(policy protocol.Policy, usage provider.Usage) time.Duration {
+func sharedCooldown(class string, policy protocol.Policy, usage provider.Usage) time.Duration {
+	if class == provider.WebHTTP {
+		return 0
+	}
 	if usage.Outcome != "throttled" && usage.Outcome != "denied" {
 		return 0
 	}

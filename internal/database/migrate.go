@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/librecosta/harvest/db"
 	"github.com/librecosta/harvest/internal/config"
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 func Migrate(ctx context.Context, cfg config.Database, action string, out io.Writer) error {
@@ -42,6 +44,7 @@ func migrate(ctx context.Context, cfg config.Database, action string, out io.Wri
 
 	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, sources,
 		goose.WithTableName(versionTable),
+		goose.WithGoMigrations(goose.NewGoMigration(3, &goose.GoFunc{RunTx: backfillWebDomains}, nil)),
 		goose.WithSessionLocker(locker), goose.WithSlog(slog.New(slog.DiscardHandler)))
 	if errors.Is(err, goose.ErrNoMigrations) {
 		_, err = fmt.Fprintln(out, "No Harvest migrations.")
@@ -84,4 +87,39 @@ func migrate(ctx context.Context, cfg config.Database, action string, out io.Wri
 		}
 	}
 	return nil
+}
+
+// Backfill uses the same public-suffix rules as inventory sync. Existing
+// members get the new result scope and their consumers take a fresh snapshot.
+func backfillWebDomains(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT m.canonical_source_key FROM harvest_v2.source_members m
+		JOIN harvest_v2.product_sources p ON p.id = m.product_source_id WHERE p.provider = 'web'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var keys, dns, rdap []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		host, domain := provider.WebDomainKeys(key)
+		keys, dns, rdap = append(keys, key), append(dns, host), append(rdap, domain)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		_, err = tx.ExecContext(ctx, `
+			UPDATE harvest_v2.source_members m SET dns_key = nullif(keys.dns, ''), rdap_key = nullif(keys.rdap, '')
+			FROM unnest($1::text[], $2::text[], $3::text[]) AS keys(origin, dns, rdap)
+			WHERE m.canonical_source_key = keys.origin`, keys, dns, rdap)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE harvest_v2.product_sources SET member_version = member_version + 1 WHERE provider = 'web'`)
+	return err
 }

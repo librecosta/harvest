@@ -46,7 +46,7 @@ func TestSteamEventsPageQuarantine(t *testing.T) {
 	}
 	long := strings.Replace(eventsExample, "[b]Full[/b]", strings.Repeat("x", steamEventsBodyBytes+1), 1)
 	page, verified, _ = readSteamEventPage([]byte(long), 730, "en")
-	if !verified || !page.Truncated || len(page.Events) != 1 || page.Diagnostics[0].Code != "field_budget" {
+	if verified || !page.Truncated || len(page.Events) != 1 || page.Diagnostics[0].Code != "field_budget" {
 		t.Fatalf("long article did not preserve good sibling: %+v", page.Diagnostics)
 	}
 	page, verified, code := readSteamEventPage([]byte(`{"success":1,"events":[]}`), 730, "en")
@@ -56,6 +56,30 @@ func TestSteamEventsPageQuarantine(t *testing.T) {
 	_, _, code = readSteamEventPage([]byte(`{"success":0,"events":[]}`), 730, "en")
 	if code != "steam_unavailable" {
 		t.Fatalf("failed source was confused with empty: %s", code)
+	}
+}
+
+func TestSteamEventResultCoverage(t *testing.T) {
+	mixed := strings.Replace(eventsExample, `"appid":730`, `"appid":440`, 1)
+	bad := strings.ReplaceAll(eventsExample, `"appid":730`, `"appid":440`)
+	req := Request{Provider: "steam", Kind: SteamEvents, Key: "730", Scope: Conditions{Language: "en"}}
+	for _, tc := range []struct{ body, state, section string }{
+		{eventsExample, "succeeded", "present"}, {mixed, "partial", "present"},
+		{bad, "failed", "invalid"}, {`{"success":1,"events":[]}`, "succeeded", "confirmed_empty"},
+	} {
+		result, err := Collect(t.Context(), req, browseTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+		}))
+		if err != nil || result.State != tc.state || len(result.Sections) != 1 || result.Sections[0].State != tc.section {
+			t.Fatalf("got %s/%v, want %s/%s: %v", result.State, result.Sections, tc.state, tc.section, err)
+		}
+		if tc.state == "partial" {
+			result.State, result.Code = "succeeded", ""
+			if _, err := Normalize(req, result); err == nil {
+				t.Fatal("Center accepted a partial page as complete")
+			}
+		}
 	}
 }
 

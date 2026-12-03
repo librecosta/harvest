@@ -40,6 +40,7 @@ type Entry struct {
 	EgressRegion string         `json:"egress_region"`
 	Position     int64          `json:"position"`
 	Operation    string         `json:"operation"`
+	Partial      bool           `json:"partial,omitempty"`
 	Data         jsontext.Value `json:"data,omitempty"`
 }
 
@@ -134,8 +135,8 @@ func record(ctx context.Context, q *queries.Queries, provider string, effect Eff
 		return err
 	}
 	found := err == nil
-	canUpdate := !effect.Partial && (!found || !effect.ObservedAt.Before(current.ObservedAt))
-	sameContent := found && hash == current.ContentHash
+	canUpdate := !found || !effect.ObservedAt.Before(current.ObservedAt) && (!effect.Partial || current.Partial)
+	sameContent := found && hash == current.ContentHash && current.Partial == effect.Partial
 	if !effect.Sample && !effect.Partial && !canUpdate {
 		return nil
 	}
@@ -143,7 +144,7 @@ func record(ctx context.Context, q *queries.Queries, provider string, effect Eff
 		return q.SaveCurrentResult(ctx, queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
-			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: current.Position,
+			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: current.Position, Partial: effect.Partial,
 		})
 	}
 	if !sameContent {
@@ -170,16 +171,22 @@ func record(ctx context.Context, q *queries.Queries, provider string, effect Eff
 		if err := q.SaveCurrentResult(ctx, queries.SaveCurrentResultParams{
 			Provider: provider, SourceKey: effect.SourceKey, Section: effect.Section,
 			ConditionKey: effect.ConditionKey, ContentHash: hash, ObservedAt: effect.ObservedAt,
-			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: position,
+			EgressRegion: effect.EgressRegion, EgressGroup: effect.EgressGroup, Position: position, Partial: effect.Partial,
 		}); err != nil {
 			return err
 		}
 	}
-	return q.AppendResult(ctx, queries.AppendResultParams{
+	if err := q.AppendResult(ctx, queries.AppendResultParams{
 		Provider: provider, Position: position, SourceKey: effect.SourceKey, Section: effect.Section,
 		ConditionKey: effect.ConditionKey, Operation: operation, ContentHash: hash,
 		ObservedAt: effect.ObservedAt, EgressRegion: effect.EgressRegion,
-	})
+	}); err != nil {
+		return err
+	}
+	if provider == "web" && effect.Section == "rdap" {
+		return q.AppendRDAPAliases(ctx, queries.AppendRDAPAliasesParams{Domain: effect.SourceKey, OriginalPosition: position})
+	}
+	return nil
 }
 
 // Prune removes a bounded prefix and any content freed by that prefix. The

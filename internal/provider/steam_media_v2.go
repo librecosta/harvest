@@ -28,6 +28,7 @@ func resolveSteamDetails(raw []byte, appID uint32) (storefront.AppDetailsMatch, 
 		Success bool `json:"success"`
 		Data    struct {
 			storefront.AppDetailsData
+			Price       jsontext.Value `json:"price_overview"` // Parsed independently of Details identity and media.
 			Movies      jsontext.Value `json:"movies"`
 			Screenshots jsontext.Value `json:"screenshots"`
 		} `json:"data"`
@@ -166,7 +167,15 @@ func decodeSteamMovieV2(raw jsontext.Value, order int) (steamMovieV2, bool) {
 			DASHAV1: steamMediaURLV2(row.DASHAV1, ".mpd"), DASHH264: steamMediaURLV2(row.DASHH264, ".mpd"),
 			HLSH264: steamMediaURLV2(row.HLSH264, ".m3u8"),
 		}}
-	return m, m.ID != "" && m.Sources != (steamMovieSourcesV2{})
+	sources := m.Sources
+	if m.ID == "" || sources == (steamMovieSourcesV2{}) {
+		return steamMovieV2{}, false
+	}
+	return m, !invalidSteamLinks(
+		row.Thumbnail, m.Thumbnail, row.MP4.P480, sources.MP4480, row.MP4.Max, sources.MP4Max,
+		row.WebM.P480, sources.WebM480, row.WebM.Max, sources.WebMMax, row.DASHAV1, sources.DASHAV1,
+		row.DASHH264, sources.DASHH264, row.HLSH264, sources.HLSH264,
+	)
 }
 
 func decodeSteamScreenshotV2(raw jsontext.Value, order int) (steamScreenshotV2, bool) {
@@ -180,23 +189,30 @@ func decodeSteamScreenshotV2(raw jsontext.Value, order int) (steamScreenshotV2, 
 	}
 	s := steamScreenshotV2{ID: steamMediaID(row.ID, true), Thumbnail: steamMediaURLV2(row.Thumbnail, ""),
 		Full: steamMediaURLV2(row.Full, ""), Order: order}
-	return s, s.ID != "" && (s.Full != "" || s.Thumbnail != "")
+	if s.ID == "" || s.Full == "" && s.Thumbnail == "" {
+		return steamScreenshotV2{}, false
+	}
+	return s, !invalidSteamLinks(row.Thumbnail, s.Thumbnail, row.Full, s.Full)
 }
 
 func steamMediaCandidates[T any](raw jsontext.Value, limit int, decode func(jsontext.Value, int) (T, bool), identity func(T) string) ([]T, bool) {
 	out := make([]T, 0)
 	if len(raw) == 0 {
-		return out, false
+		return out, true
 	}
 	var rows []jsontext.Value
-	if json.Unmarshal(raw, &rows) != nil {
-		return out, false
+	if json.Unmarshal(raw, &rows) != nil || rows == nil {
+		return out, true
 	}
+	incomplete := false
 	seen := make(map[string]bool)
 	for i, row := range rows {
-		item, valid := decode(row, i)
+		item, complete := decode(row, i)
 		id := identity(item)
-		if !valid || seen[id] {
+		if !complete || seen[id] {
+			incomplete = true
+		}
+		if id == "" || seen[id] {
 			continue
 		}
 		if limit > 0 && len(out) == limit {
@@ -205,7 +221,7 @@ func steamMediaCandidates[T any](raw jsontext.Value, limit int, decode func(json
 		seen[id] = true
 		out = append(out, item)
 	}
-	return out, false
+	return out, incomplete
 }
 
 func steamMediaSegment(t SourceRequest, d storefront.AppDetailsData, raw steamMediaSourceV2) Section {
@@ -219,7 +235,12 @@ func steamMediaSegment(t SourceRequest, d storefront.AppDetailsData, raw steamMe
 			BackgroundRaw: steamMediaURLV2(d.BackgroundRaw, ""),
 		},
 		Movies: []steamMovieV2{}, Screenshots: []steamScreenshotV2{}, Truncated: &truncated}
-	if *media.Images == (steamImagesV2{}) && len(movies) == 0 && len(shots) == 0 {
+	images := *media.Images
+	truncated = truncated || invalidSteamLinks(
+		d.HeaderImage, images.Header, d.CapsuleImage, images.Capsule, d.CapsuleImageV5, images.CapsuleV5,
+		d.Background, images.Background, d.BackgroundRaw, images.BackgroundRaw,
+	)
+	if images == (steamImagesV2{}) && len(movies) == 0 && len(shots) == 0 {
 		return steamSegment(t, "media", "media_unavailable", nil)
 	}
 	seg := steamSegment(t, "media", "", media)
@@ -272,6 +293,15 @@ func steamMediaSegment(t SourceRequest, d storefront.AppDetailsData, raw steamMe
 		return steamSegment(t, "media", "source_invalid", nil)
 	}
 	return seg
+}
+
+func invalidSteamLinks(rawAndNormalized ...string) bool {
+	for i := 0; i < len(rawAndNormalized); i += 2 {
+		if rawAndNormalized[i] != "" && rawAndNormalized[i+1] == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func validSteamMediaLinks(format string, links ...string) bool {

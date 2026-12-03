@@ -90,11 +90,10 @@ type Submission struct {
 	RequestWindowClosed bool                  `json:"request_window_closed,omitempty"`
 }
 
-// TerminalWithoutRequest permits the RDAP bootstrap map to establish a terminal
-// source outcome without paying for a registry request. There is no registry
-// to contact when the public bootstrap map lacks the requested suffix.
+// TerminalWithoutRequest allows cached policy evidence to resolve Work.
 func TerminalWithoutRequest(class string, result provider.Result) bool {
-	return class == provider.RDAP && result.State == "failed" && result.Code == egress.ErrRegistryMissing.Error()
+	return result.State == "failed" && (class == provider.RDAP && result.Code == egress.ErrRegistryMissing.Error() ||
+		class == provider.WebHTTP && result.Code == egress.ErrRobotsBlocked.Error())
 }
 
 type Acknowledgement struct {

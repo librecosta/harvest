@@ -17,6 +17,8 @@ var (
 	ErrTLSUntrusted         = errors.New("tls_untrusted")
 	ErrTLSVerify            = errors.New("tls_verification_failed")
 	ErrProxy                = errors.New("proxy_unavailable")
+	ErrBodyInterrupted      = errors.New("body_interrupted")
+	ErrUpstreamUnavailable  = errors.New("upstream_unavailable")
 	ErrResponse             = errors.New("invalid_source_response")
 	ErrUpstreamUnauthorized = errors.New("upstream_unauthorized")
 	ErrUpstreamForbidden    = errors.New("upstream_forbidden")

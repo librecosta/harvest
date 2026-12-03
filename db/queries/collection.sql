@@ -113,15 +113,15 @@ SELECT * FROM harvest_v2.collection_runs WHERE id = $1 FOR UPDATE;
 
 -- name: FreezeCollectionSources :exec
 INSERT INTO harvest_v2.run_sources (run_id, canonical_source_key, product_source_id)
-SELECT DISTINCT sqlc.arg(run_id)::uuid,
-    CASE WHEN sqlc.arg(kind)::text IN ('web.dns', 'web.rdap')
-    THEN split_part(split_part(split_part(m.canonical_source_key, '://', 2), '/', 1), ':', 1)
-    ELSE m.canonical_source_key END,
-    p.id
+SELECT DISTINCT sqlc.arg(run_id)::uuid, selected.key, p.id
 FROM harvest_v2.product_sources p JOIN harvest_v2.source_members m ON m.product_source_id = p.id
+CROSS JOIN LATERAL (SELECT CASE sqlc.arg(kind)::text
+    WHEN 'web.dns' THEN m.dns_key
+    WHEN 'web.rdap' THEN m.rdap_key
+    ELSE m.canonical_source_key END AS key) selected
 WHERE p.provider = sqlc.arg(provider)::text AND p.enabled AND p.revoked_at IS NULL
     AND (sqlc.arg(kind)::text <> 'web.tls' OR m.canonical_source_key LIKE 'https://%')
-    AND (sqlc.arg(kind)::text NOT IN ('web.dns', 'web.rdap') OR split_part(split_part(m.canonical_source_key, '://', 2), '/', 1) NOT LIKE '[%');
+    AND selected.key IS NOT NULL;
 
 -- name: CollectionSourcePage :many
 SELECT DISTINCT canonical_source_key FROM harvest_v2.run_sources

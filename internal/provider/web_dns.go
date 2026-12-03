@@ -118,8 +118,16 @@ func acquireDNS(ctx context.Context, task SourceRequest, client egress.Client) R
 			continue
 		}
 		seg, reason := lookupDoH(ctx, client, name, scope)
-		if reason != "" {
+		switch reason {
+		case "upstream_throttled", "upstream_unauthorized", "upstream_forbidden", "network_quota_deferred",
+			"network_budget_exhausted", "policy_denied":
 			code = reason
+		case "resolver_servfail", "resolver_unavailable", "upstream_unavailable", "timeout", "body_interrupted":
+			code = reason
+		default:
+			if code == "" {
+				code = reason
+			}
 		}
 		segments = append(segments, seg)
 	}
@@ -165,14 +173,14 @@ func lookupDoH(ctx context.Context, client egress.Client, name dnsmessage.Name, 
 	}
 	data, err = io.ReadAll(io.LimitReader(res.Body, dnsBodyLimit+1))
 	if err != nil || len(data) > dnsBodyLimit {
-		if errors.Is(err, egress.ErrUnavailable) {
-			return unavailable("resolver_unavailable")
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, egress.ErrBodyInterrupted) {
+			return unavailable(webNetworkCode(err))
 		}
 		return invalid()
 	}
 	var reply dnsmessage.Message
 	if reply.Unpack(data) != nil || !reply.Response || reply.ID != query.ID || reply.OpCode != 0 ||
-		reply.Truncated || !reply.RecursionAvailable || len(reply.Questions) != 1 || reply.Questions[0].Type != question.Type ||
+		reply.Truncated || len(reply.Questions) != 1 || reply.Questions[0].Type != question.Type ||
 		reply.Questions[0].Class != question.Class || !strings.EqualFold(reply.Questions[0].Name.String(), name.String()) {
 		return invalid()
 	}
@@ -183,6 +191,9 @@ func lookupDoH(ctx context.Context, client egress.Client, name dnsmessage.Name, 
 	}
 	switch reply.RCode {
 	case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+		if !reply.RecursionAvailable {
+			return invalid()
+		}
 	case dnsmessage.RCodeServerFailure:
 		return unavailable("resolver_servfail")
 	case dnsmessage.RCodeRefused:
