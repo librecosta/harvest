@@ -1,3 +1,5 @@
+name: harvest
+
 services:
   harvest:
     image: "${HARVEST_IMAGE:-harvest:local}"
@@ -5,8 +7,8 @@ services:
       - "127.0.0.1:${HARVEST_HTTP_PORT:-8080}:8080"
     volumes:
       - type: bind
-        source: "${HARVEST_CONFIG:-./config.yaml}"
-        target: /etc/harvest/config.yaml
+        source: "${HARVEST_CONFIG:-../conf/center.yaml}"
+        target: /etc/harvest/center.yaml
         read_only: true
         bind:
           create_host_path: false
@@ -24,24 +26,24 @@ services:
   worker:
     profiles: [worker]
     image: "${HARVEST_IMAGE:-harvest:local}"
-    command: ["worker", "--config", "/etc/harvest/config.worker.yaml"]
+    command: ["worker", "--config", "/etc/harvest/worker.yaml"]
     depends_on:
       harvest:
         condition: service_healthy
     volumes:
       - type: bind
-        source: "${HARVEST_WORKER_CONFIG:-./config.worker.yaml}"
-        target: /etc/harvest/config.worker.yaml
+        source: "${HARVEST_WORKER_CONFIG:-../conf/worker.yaml}"
+        target: /etc/harvest/worker.yaml
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "${HARVEST_WORKER_STATE:-./.harvest/worker-state}"
+        source: "${HARVEST_WORKER_STATE:-../.harvest/worker-state}"
         target: /var/lib/harvest
         bind:
           create_host_path: false
     healthcheck:
-      test: ["CMD", "/harvest", "healthcheck", "--worker", "--config", "/etc/harvest/config.worker.yaml"]
+      test: ["CMD", "/harvest", "healthcheck", "--worker", "--config", "/etc/harvest/worker.yaml"]
       timeout: 5s
     read_only: true
     restart: unless-stopped

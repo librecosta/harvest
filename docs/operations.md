@@ -2,11 +2,9 @@
 
 ## Native processes
 
-Build with `task build`. Run Center with `harvest serve --config <path>`
-and Worker with `harvest worker --config <path>`. Each process loads private
-YAML. Center connects to its own PostgreSQL 18 database. Worker uses
-authenticated HTTP, a stable name and explicitly configured direct or proxy
-egress. Keep the Worker name stable between restarts.
+See [native development](harvest-v2-development.md) for starting Center and
+Workers with private YAML. Keep a Worker’s registered name stable between
+restarts.
 
 Center serves management, Worker and product result routes using independent
 credentials. Use loopback for local development and encrypted private
@@ -17,7 +15,8 @@ read-only when using the container image.
 Each listener serves `/livez` for process liveness and `/readyz` for
 its dependencies. Center checks the database schema. Worker readiness needs
 an authenticated heartbeat. The container can run the same readiness check
-with `harvest healthcheck --config <path>`, adding `--worker` for a Worker.
+with `harvest healthcheck`, adding `--worker` for a Worker or
+`--config <path>` to select a different YAML file.
 
 ## Container packaging
 
@@ -37,18 +36,23 @@ Set `state_file` to `/var/lib/harvest/cooldowns.json` in the Worker YAML.
 Prepare the matching host directory at `./.harvest/worker-state` or select
 one through `HARVEST_WORKER_STATE`. Grant container UID 65532 write access.
 This local persistence keeps active upstream cooldowns across restarts.
-The optional `compose.cn.yaml` overlay attaches the Center to the existing
+The optional `deploy/compose.cn.yaml` overlay attaches the Center to the existing
 `librecosta-backend` network for its PostgreSQL connection.
 
 ~~~sh
-docker compose --profile worker up -d
+docker compose -f deploy/compose.yaml --profile worker up -d
 ~~~
 
-Provide the Center YAML through `HARVEST_CONFIG` and Worker YAML through
-`HARVEST_WORKER_CONFIG` when their locations differ from the root
-`config.yaml` and `config.worker.yaml`. The image accepts the same `migrate`
-and runtime commands as the native binary. Mount a private database-only YAML based on `config.migrate.example.yaml`
-for the explicit migration command before starting Center.
+Compose binds `conf/center.yaml` and `conf/worker.yaml` read-only at
+`/etc/harvest/center.yaml` and `/etc/harvest/worker.yaml`. Set
+`HARVEST_CONFIG` or `HARVEST_WORKER_CONFIG` to an absolute host path for
+external configuration. To attach the CN overlay, add
+`-f deploy/compose.cn.yaml` after the base file.
+
+For an explicit container migration, mount the database-only YAML at
+`/etc/harvest/migrate.yaml` and run
+`harvest migrate up --config /etc/harvest/migrate.yaml` in the image.
+The host's `task migrate ACTION=up` uses `conf/migrate.yaml`.
 
 ## Plans and results
 
@@ -80,9 +84,6 @@ as the local result changes. Product consumers record `history_expired` when a
 saved position falls below the retained boundary. Bodyless confirmations use
 the matching local content or the scoped product content lookup.
 
-For a migration or restore, verify the target and a restorable backup,
-stop Harvest writers, and apply the migration explicitly. If restoring a
-database from before served result positions, rebuild product cursors from
-fresh snapshots. See the [development instructions](harvest-v2-development.md)
-for native schema maintenance and [database contract](../contracts/database.md)
+If restoring a database from before served result positions, rebuild product
+cursors from fresh snapshots. See the [database contract](../contracts/database.md)
 for persistence semantics.

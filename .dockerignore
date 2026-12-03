@@ -3,5 +3,5 @@
 !bin/linux/
 !bin/linux/**
 !LICENSE
-!LICENSE.steam-go
-!LICENSE.x-time
+!licenses/
+!licenses/**

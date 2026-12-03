@@ -4,8 +4,6 @@ env:
   GOTOOLCHAIN: local
 
 vars:
-  CONFIG: '{{.ROOT_DIR}}/config.yaml'
-  WORKER_CONFIG: '{{.ROOT_DIR}}/config.worker.yaml'
   BIN: './bin/harvest{{exeExt}}'
   WORKER_BIN: './bin/harvest-worker{{exeExt}}'
   SQLC: 'github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1'
@@ -34,25 +32,21 @@ tasks:
       - go build -trimpath -ldflags="-s -w" -o bin/linux/{{.ARCH}}/harvest ./cmd/harvest
 
   dev:
+    aliases: [start]
     desc: Run the Center in the foreground
-    cmds:
-      - task: start
-
-  start:
-    desc: Run the Center owned by this checkout
     env:
-      HARVEST_TASK_CONFIG: '{{.CONFIG}}'
+      HARVEST_TASK_CONFIG: '{{default "" .CONFIG}}'
     cmds:
       - task: build
-      - '"{{.BIN}}" serve --local --config "$HARVEST_TASK_CONFIG"'
+      - '"{{.BIN}}" serve --local ${HARVEST_TASK_CONFIG:+--config "$HARVEST_TASK_CONFIG"}'
 
   dev:worker:
     desc: Run a Worker in the foreground
     env:
-      HARVEST_TASK_WORKER_CONFIG: '{{.WORKER_CONFIG}}'
+      HARVEST_TASK_CONFIG: '{{default "" .WORKER_CONFIG}}'
     cmds:
       - go build -trimpath -o "{{.WORKER_BIN}}" ./cmd/harvest
-      - '"{{.WORKER_BIN}}" worker --config "$HARVEST_TASK_WORKER_CONFIG"'
+      - '"{{.WORKER_BIN}}" worker ${HARVEST_TASK_CONFIG:+--config "$HARVEST_TASK_CONFIG"}'
 
   stop:
     desc: Request authenticated shutdown of this checkout's Center
@@ -118,10 +112,9 @@ tasks:
   migrate:
     desc: Inspect or explicitly apply the embedded PostgreSQL migrations
     vars:
-      MIGRATION_CONFIG: '{{default (printf "%s/.local/migrate.yaml" .ROOT_DIR) .MIGRATE_WITH}}'
       ACTION: '{{default "status" .ACTION}}'
     env:
-      HARVEST_TASK_CONFIG: '{{.MIGRATION_CONFIG}}'
+      HARVEST_TASK_CONFIG: '{{default "" .MIGRATE_WITH}}'
       HARVEST_TASK_ACTION: '{{.ACTION}}'
     cmds:
-      - go run ./cmd/harvest migrate "$HARVEST_TASK_ACTION" --config "$HARVEST_TASK_CONFIG"
+      - go run ./cmd/harvest migrate "$HARVEST_TASK_ACTION" ${HARVEST_TASK_CONFIG:+--config "$HARVEST_TASK_CONFIG"}

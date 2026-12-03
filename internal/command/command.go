@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,12 @@ func Run(args []string, logger *slog.Logger) error {
 	return root.ExecuteContext(ctx)
 }
 
+const (
+	centerConfig    = "conf/center.yaml"
+	workerConfig    = "conf/worker.yaml"
+	migrationConfig = "conf/migrate.yaml"
+)
+
 func rootCommand(logger *slog.Logger) *cobra.Command {
 	root := &cobra.Command{
 		Use: "harvest", Short: "Harvest data acquisition engine",
@@ -45,12 +52,12 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
 	var path string
-	root.PersistentFlags().StringVar(&path, "config", "", "path to an explicit YAML configuration file")
+	root.PersistentFlags().StringVar(&path, "config", "", "YAML configuration path (defaults to conf/center.yaml, conf/worker.yaml or conf/migrate.yaml)")
 	var local, workerProbe bool
 	serve := &cobra.Command{
 		Use: "serve", Short: "Run the Harvest Center", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.LoadV2Center(path)
+			cfg, err := config.LoadV2Center(cmp.Or(path, centerConfig))
 			if err != nil {
 				return err
 			}
@@ -71,7 +78,7 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 	workerCommand := &cobra.Command{
 		Use: "worker", Short: "Run a Harvest Worker", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.LoadV2Worker(path)
+			cfg, err := config.LoadV2Worker(cmp.Or(path, workerConfig))
 			if err != nil {
 				return err
 			}
@@ -83,13 +90,13 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 		Use: "healthcheck", Short: "Check process readiness", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if workerProbe {
-				cfg, err := config.LoadV2Worker(path)
+				cfg, err := config.LoadV2Worker(cmp.Or(path, workerConfig))
 				if err != nil {
 					return err
 				}
 				return worker.Probe(cmd.Context(), cfg)
 			}
-			cfg, err := config.LoadV2Center(path)
+			cfg, err := config.LoadV2Center(cmp.Or(path, centerConfig))
 			if err != nil {
 				return err
 			}
@@ -104,7 +111,7 @@ func rootCommand(logger *slog.Logger) *cobra.Command {
 			if args[0] != "status" && args[0] != "up" {
 				return errors.New("migrate requires status or up")
 			}
-			db, err := config.LoadMigration(path)
+			db, err := config.LoadMigration(cmp.Or(path, migrationConfig))
 			if err != nil {
 				return err
 			}

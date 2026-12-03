@@ -1,5 +1,5 @@
 # Forbidden
 
-- Develop on `develop`. Keep private credentials out of Git, logs and arguments.
-- Never auto-migrate at runtime or run destructive fixtures against persistent development data.
-- Do not use containers for everyday development or native acceptance. Container packaging and deployment require explicit authorization.
+1. Do not retain explicitly retired implementations or introduce compatibility layers solely to preserve obsolete internal structures.
+2. Do not introduce speculative abstractions, fallback paths or defensive mechanisms without concrete requirements.
+3. Do not introduce product-specific business logic into Harvest.

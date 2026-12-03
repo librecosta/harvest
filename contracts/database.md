@@ -13,6 +13,6 @@ Heads and retained floors are monotonic per provider. Short-lived
 incremental results, Work history and orphan content age out. Product
 databases own long-term observations and editorial content.
 
-Verify a backup before schema cutover. Preserve result positions and member
-versions when possible. If a restored database precedes served positions,
+Preserve result positions and member versions when replacing a database.
+If a restored database precedes served positions,
 product consumers need a fresh snapshot and a recorded history gap.
