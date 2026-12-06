@@ -19,6 +19,13 @@ func TestSteamEventsSDKAndProjection(t *testing.T) {
 	calls := 0
 	res := acquireSteamEvents(t.Context(), task, browseTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
+		if r.URL.Host == "api.steampowered.com" {
+			if r.URL.RequestURI() != steamAnnouncementNewsURI("730") {
+				t.Fatalf("unexpected announcement request %s", r.URL)
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"appnews":{"appid":730,"newsitems":[{"appid":730,"title":"Update","date":1795474927,"feedname":"steam_community_announcements","author":"Steam Author"}]}}`)), Request: r}, nil
+		}
 		if r.Method != "GET" || r.URL.Host != "store.steampowered.com" ||
 			r.URL.RequestURI() != SteamRequestURI(SteamEvents, "730", task.Params) ||
 			r.URL.Query().Get("lang_list") != "6_0" || r.URL.Query().Get("count_after") != "4" {
@@ -27,11 +34,11 @@ func TestSteamEventsSDKAndProjection(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(eventsExample)), Request: r}, nil
 	}))
-	if calls != 1 || res.State != "succeeded" {
+	if calls != 2 || res.State != "succeeded" {
 		t.Fatalf("calls=%d result=%s", calls, res.State)
 	}
 	page, err := ResultObject[steamEventPage](res.Sections[0].Data)
-	if err != nil || len(page.Events) != 2 || page.Events[0].LanguageState != "fallback" ||
+	if err != nil || len(page.Events) != 2 || page.Events[0].Author != "Steam Author" || page.Events[1].Author != "" || page.Events[0].LanguageState != "fallback" ||
 		page.Events[1].LanguageState != "declared_match" || page.Events[0].Comments == nil || *page.Events[0].Comments != 0 ||
 		page.Events[1].Comments != nil || page.Events[0].EventGID == page.Events[0].AnnouncementGID {
 		t.Fatalf("source facts lost: %+v", page)

@@ -45,7 +45,7 @@ compatible reusable evidence.
 | --- | --- |
 | Steam Details | AppDetails yields presence, rich descriptions, market price, screenshots and movie variants in one acquisition. |
 | Steam Assets | StoreBrowse app assets and official image variants. |
-| Steam Events | Localized Store Events articles and interactions keyed by announcement GID. |
+| Steam Events | Localized Store Events articles and interactions keyed by announcement GID. Articles carry the Steam source URL resolved using the Store event ID or the Community announcement ID. Steam News supplements attribution for matching announcements. |
 | Steam Players | Steam Web API current players. Each live hourly slot stands on its own, including a reported zero. |
 | Web HTTP | HTTP status, bounded HTML head metadata, icon references, technologies and compatible TLS evidence. Scoped requests respect Robots. |
 | Web DNS | Public DNS observations by record family. |

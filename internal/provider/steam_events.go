@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -11,12 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofurry/steam-go/api/steamnews"
 	"github.com/gofurry/steam-go/web/storefront"
 	"github.com/librecosta/harvest/internal/egress"
 )
 
 const (
 	SteamEvents          = "steam.events"
+	steamNewsPath        = "/ISteamNews/GetNewsForApp/v2/"
+	steamNewsCount       = 16
+	steamNewsFeed        = "steam_community_announcements"
 	steamEventsPath      = "/events/ajaxgetadjacentpartnerevents"
 	steamEventsDataBytes = 480 << 10
 	steamEventsBodyBytes = 128 << 10
@@ -61,12 +66,18 @@ func steamEventsURI(app string, raw jsontext.Value) string {
 	}).Encode()
 }
 
+func steamAnnouncementNewsURI(app string) string {
+	return steamNewsPath + "?" + (url.Values{
+		"appid": {app}, "count": {strconv.Itoa(steamNewsCount)}, "feeds": {steamNewsFeed}, "maxlength": {"1"},
+	}).Encode()
+}
+
 func steamEventsOperation() Operation {
 	return Operation{
 		Kind: SteamEvents, Class: SteamStorefront, NormalizeSource: steamApp,
 		NormalizeParams: normalizeSteamEventsParams, Execute: acquireSteamEvents,
-		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
-			FixedPath: steamEventsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
+		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore, steamAPI},
+			FixedPath: steamEventsPath, SteamSupplementPath: steamNewsPath, MaxRequests: 2, MaxBodyBytes: steamStorefrontBodyBytes,
 			ContentTypes: []string{"application/json", "text/json", "text/javascript"}},
 		Policy: &ResultPolicy{MaxDataBytes: steamEventsDataBytes,
 			Scopes:              func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "events")} },
@@ -81,6 +92,7 @@ type steamEventWire struct {
 	AppID          uint32         `json:"appid"`
 	GID            jsontext.Value `json:"gid"`
 	Clan           string         `json:"clan_steamid"`
+	JSONData       jsontext.Value `json:"jsondata"`
 	Type           *int           `json:"event_type"`
 	Name           string         `json:"event_name"`
 	Start          *int64         `json:"rtime32_start_time"`
@@ -97,21 +109,22 @@ type steamEventWire struct {
 	VotesUp        *int           `json:"votes_up"`
 	VotesDown      *int           `json:"votes_down"`
 	Announcement   *struct {
-		GID       string   `json:"gid"`
-		Event     string   `json:"event_gid"`
-		Headline  string   `json:"headline"`
-		Body      *string  `json:"body"`
-		URL       string   `json:"url"`
-		Forum     string   `json:"forum_topic_id"`
-		Post      *int64   `json:"posttime"`
-		Update    *int64   `json:"updatetime"`
-		Language  *int     `json:"language"`
-		Tags      []string `json:"tags"`
-		Comments  *int     `json:"commentcount"`
-		VotesUp   *int     `json:"voteupcount"`
-		VotesDown *int     `json:"votedowncount"`
-		Hidden    *int     `json:"hidden"`
-		Banned    *int     `json:"banned"`
+		GID       string         `json:"gid"`
+		ClanID    jsontext.Value `json:"clanid"`
+		Event     string         `json:"event_gid"`
+		Headline  string         `json:"headline"`
+		Body      *string        `json:"body"`
+		URL       string         `json:"url"`
+		Forum     string         `json:"forum_topic_id"`
+		Post      *int64         `json:"posttime"`
+		Update    *int64         `json:"updatetime"`
+		Language  *int           `json:"language"`
+		Tags      []string       `json:"tags"`
+		Comments  *int           `json:"commentcount"`
+		VotesUp   *int           `json:"voteupcount"`
+		VotesDown *int           `json:"votedowncount"`
+		Hidden    *int           `json:"hidden"`
+		Banned    *int           `json:"banned"`
 	} `json:"announcement_body"`
 }
 
@@ -124,6 +137,8 @@ type steamEvent struct {
 	Name            string   `json:"event_name"`
 	Headline        string   `json:"headline"`
 	Body            string   `json:"raw_body"`
+	CoverURL        string   `json:"cover_url,omitempty"`
+	Author          string   `json:"author,omitempty"`
 	OriginalURL     string   `json:"original_url,omitempty"`
 	URL             string   `json:"url"`
 	Language        *int     `json:"language,omitzero"`
@@ -203,6 +218,11 @@ func steamEventLanguage(language *int) string {
 
 func steamEventKey(item steamEvent) string {
 	return item.AnnouncementGID + "/" + steamEventLanguage(item.Language)
+}
+
+func (item steamEvent) announcement(app uint32) storefront.PartnerEvent {
+	return storefront.PartnerEvent{AppID: app, GID: item.EventGID, ClanSteamID: item.ClanID,
+		AnnouncementBody: storefront.PartnerAnnouncementBody{EventGID: item.EventGID, GID: item.AnnouncementGID, URL: item.OriginalURL}}
 }
 
 func steamEventID(s string) bool {
@@ -331,14 +351,31 @@ func projectSteamEvent(e steamEventWire, gid string, appID uint32, locale string
 	if !steamEventID(clan) {
 		clan = ""
 	}
-	return steamEvent{
+	item := steamEvent{
 		EventGID: gid, AnnouncementGID: a.GID, ForumTopicID: forum, ClanID: clan, Type: e.Type, Name: e.Name,
-		Headline: a.Headline, Body: *a.Body, OriginalURL: a.URL,
-		URL:      steamStore + "/news/app/" + strconv.FormatUint(uint64(appID), 10) + "/view/" + a.GID,
+		Headline: a.Headline, Body: *a.Body, CoverURL: steamPartnerCover(e.JSONData, a.ClanID, a.Language), OriginalURL: a.URL,
 		Language: a.Language, LanguageState: state, Published: published, Hidden: flagged(e.Hidden) || flagged(e.Unlisted) || flagged(a.Hidden) || flagged(a.Banned),
 		Tags: a.Tags, Comments: firstKnown(a.Comments, e.Comments), VotesUp: firstKnown(a.VotesUp, e.VotesUp), VotesDown: firstKnown(a.VotesDown, e.VotesDown),
 		Post: a.Post, Update: a.Update, Start: e.Start, End: e.End, Created: e.Created, Modified: e.Modified,
-	}, ""
+	}
+	item.URL = item.announcement(appID).AnnouncementURL()
+	return item, ""
+}
+
+func steamPartnerCover(data, rawClan jsontext.Value, language *int) string {
+	var clan string
+	if len(rawClan) > 0 && rawClan[0] == '"' {
+		if stdjson.Unmarshal(rawClan, &clan) != nil {
+			return ""
+		}
+	} else {
+		clan = string(rawClan)
+	}
+	lang := 0
+	if language != nil {
+		lang = *language
+	}
+	return storefront.PartnerEventCoverURL(clan, stdjson.RawMessage(data), lang)
 }
 
 func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Client) Result {
@@ -360,6 +397,23 @@ func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Cli
 	page, verified, code := readSteamEventPage(raw, app, t.Scope.Locale)
 	if code != "" {
 		return steamFailed(t, code, "events")
+	}
+	if slices.ContainsFunc(page.Events, func(event steamEvent) bool { return event.Post != nil && *event.Post > 0 }) {
+		// Attribution is optional. Retain Events when Steam News is unavailable or its coverage differs.
+		news, err := sdk.API.SteamNews.GetNewsForApp(ctx, app, &steamnews.GetNewsForAppOptions{
+			Count: steamNewsCount, MaxLength: 1, Feeds: []string{steamNewsFeed},
+		})
+		if err == nil && news.AppNews.AppID == app {
+			for i := range page.Events {
+				event := &page.Events[i]
+				if event.Post != nil {
+					author := news.AppNews.AnnouncementAuthor(event.Headline, *event.Post)
+					if len(author) <= 256 && !strings.ContainsRune(author, 0) {
+						event.Author = author
+					}
+				}
+			}
+		}
 	}
 	state, reason := "present", ""
 	if len(page.Events) == 0 {
@@ -386,7 +440,7 @@ func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw
 		key := steamEventKey(item)
 		if !validSteamNumericID(item.EventGID, true) || !steamEventID(item.AnnouncementGID) || seen[key] ||
 			len(item.Body) == 0 || len(item.Body) > steamEventsBodyBytes ||
-			item.URL != steamStore+"/news/app/"+t.ExternalKey+"/view/"+item.AnnouncementGID {
+			!item.announcement(page.AppID).MatchesAnnouncementURL(item.URL) {
 			return nil, nil, errors.New("invalid Store Events article")
 		}
 		for _, count := range []*int{item.Language, item.Comments, item.VotesUp, item.VotesDown} {

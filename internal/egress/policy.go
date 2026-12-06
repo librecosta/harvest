@@ -70,6 +70,7 @@ type Source struct {
 	RDAP  bool
 	Steam bool
 
+	SteamSupplementPath  string // Optional exact path on the second Steam origin.
 	FixedPath            string // Exact fixed-source path. Redirects are disabled.
 	CanonicalWebRedirect bool   // Permit HTTPS upgrades and the exact www alias for public homepage collection.
 	RespectRobots        bool
@@ -88,7 +89,17 @@ func (s Source) Valid() bool {
 		s.MaxBodyBytes < 1 || s.MaxBodyBytes > 2<<20 || len(s.ContentTypes) < 1 || len(s.ContentTypes) > 8 {
 		return false
 	}
-	if s.Steam && (s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != 1 || !strings.HasPrefix(s.Origins[0], "https://") || s.Fixture || s.MaxRequests != 1) {
+	if s.Steam {
+		limit := 1
+		if s.SteamSupplementPath != "" {
+			limit = 2
+		}
+		if s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != limit || s.Fixture || int(s.MaxRequests) != limit ||
+			!strings.HasPrefix(s.Origins[0], "https://") ||
+			(limit == 2 && (!strings.HasPrefix(s.Origins[1], "https://") || !WebRequestURI(s.SteamSupplementPath))) {
+			return false
+		}
+	} else if s.SteamSupplementPath != "" {
 		return false
 	}
 	if s.RDAP {

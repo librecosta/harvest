@@ -6,7 +6,7 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.4.0
 	github.com/gofiber/fiber/v3 v3.6.1
 	github.com/gofrs/flock v0.13.2
-	github.com/gofurry/steam-go v1.3.12
+	github.com/gofurry/steam-go v1.3.13
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/pressly/goose/v3 v3.29.0
 	github.com/spf13/cobra v1.10.2

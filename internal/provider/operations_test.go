@@ -115,12 +115,15 @@ func TestSteamAssetsAndEventsPreserveProviderFacts(t *testing.T) {
 		calls := 0
 		result, err := Collect(t.Context(), tc.req, fixtureClient(func(r *http.Request) (*http.Response, error) {
 			calls++
+			if tc.req.Kind == SteamEvents && r.URL.Path == steamNewsPath {
+				return response(r, 200, "application/json", `{"appnews":{"appid":730,"newsitems":[]}}`), nil
+			}
 			if r.URL.Path != tc.uri {
 				t.Fatalf("unexpected %s request %v", tc.req.Kind, r.URL)
 			}
 			return response(r, 200, "application/json", tc.payload), nil
 		}))
-		if err != nil || result.State != "succeeded" || len(result.Sections) != 1 || calls != 1 {
+		if err != nil || result.State != "succeeded" || len(result.Sections) != 1 || calls != MaxRequests(tc.req) {
 			t.Fatalf("unexpected %s result %+v (%v) after %d requests", tc.req.Kind, result, err, calls)
 		}
 		for _, part := range tc.fragments {

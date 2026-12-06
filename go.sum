@@ -18,8 +18,8 @@ github.com/gofiber/utils/v2 v2.6.2 h1:+tX8EPc/WO4f8DiV1W3gGWPJvGdHFW3qLIR2ws06At
 github.com/gofiber/utils/v2 v2.6.2/go.mod h1:8ey6lqPABeSEhqoxsh/5dMyUOMHB/rkPagXlKWvL67o=
 github.com/gofrs/flock v0.13.2 h1:9o62TArG4T0f8L46kSf8sLtNUGvJEfiCK9md7/ilko0=
 github.com/gofrs/flock v0.13.2/go.mod h1:OEjpF6MC2Plt1fLXTTgXwnZohWbs/Alxf2i1qTne/Vg=
-github.com/gofurry/steam-go v1.3.12 h1:y5odnDQrXh3AQlgPAL34L6lHAwVs2wof2zD/LlSeVCY=
-github.com/gofurry/steam-go v1.3.12/go.mod h1:bead7tZGE47shsFg5xhfk/+imlb2/T9wvRdUfr8TLno=
+github.com/gofurry/steam-go v1.3.13 h1:jQxg26Ewe/EZnbqfsv1Pu82TwJcliNDnhfekFZx+JJc=
+github.com/gofurry/steam-go v1.3.13/go.mod h1:bead7tZGE47shsFg5xhfk/+imlb2/T9wvRdUfr8TLno=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

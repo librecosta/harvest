@@ -69,7 +69,8 @@ type Session struct {
 type WebDestination struct {
 	Origin string
 
-	SteamURI string
+	SteamURI           string
+	SteamSupplementURI string
 }
 
 type responseContextKey struct{}
@@ -179,10 +180,14 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	if policyOrigin != "" && s.source.RespectRobots && s.source.webURL(r.URL, policyOrigin) && r.URL.RequestURI() == RobotsPath {
 		origin = 0
 	}
-	if s.source.FixedPath != "" && (r.URL.EscapedPath() != s.source.FixedPath || r.Method != http.MethodGet) {
+	fixedPath, steamURI := s.source.FixedPath, s.target.SteamURI
+	if s.source.Steam && origin == 1 {
+		fixedPath, steamURI = s.source.SteamSupplementPath, s.target.SteamSupplementURI
+	}
+	if fixedPath != "" && (r.URL.EscapedPath() != fixedPath || r.Method != http.MethodGet) {
 		origin = -1
 	}
-	if s.source.Steam && (r.URL.RequestURI() != s.target.SteamURI || r.Response != nil) {
+	if s.source.Steam && (r.URL.RequestURI() != steamURI || r.Response != nil) {
 		origin = -1
 	}
 	if origin < 0 || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
