@@ -59,6 +59,9 @@ func TestNativeV2Center(t *testing.T) {
 
 	var cnInventory atomic.Value
 	cnInventory.Store(`{"app_ids":["434000","1332010","1332010"]}`)
+	var intlInventory atomic.Value
+	intlInventory.Store(`{"app_ids":["1332010","1145360"]}`)
+	var intlReads atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+sourceToken {
 			w.WriteHeader(401)
@@ -69,7 +72,8 @@ func TestNativeV2Center(t *testing.T) {
 		case "/cn":
 			_, _ = io.WriteString(w, cnInventory.Load().(string))
 		case "/intl":
-			_, _ = io.WriteString(w, `{"app_ids":["1332010","1145360"]}`)
+			intlReads.Add(1)
+			_, _ = io.WriteString(w, intlInventory.Load().(string))
 		default:
 			w.WriteHeader(404)
 		}
@@ -366,6 +370,36 @@ func TestNativeV2Center(t *testing.T) {
 		observed.PlayerCount == nil || *observed.PlayerCount != 0 {
 		t.Fatalf("Players sample did not preserve zero: %+v, %v", samples.Entries[0], err)
 	}
+
+	const product = "/internal/v2/product/steam"
+	keys := []string{"4010000001", "4010000002", "4010000003"}
+	collect := func(key string) {
+		t.Helper()
+		var result collection.CollectionRequest
+		request("POST", product+"/collection-requests", productTokenINTL, collection.RequestSpec{
+			Execution: "manual", SourceKeys: []string{key}, Kinds: []string{"steam.players"},
+		}, &result, 202)
+		if len(result.Items) != 1 || result.Items[0].SourceKey != key {
+			t.Fatalf("expected one collection item for %s, got %+v", key, result)
+		}
+	}
+	reads := intlReads.Load()
+	for _, key := range []string{"4010000011", "4010000012", "4010000013"} {
+		intlInventory.Store(`{"app_ids":["1332010","1145360","4010000011","4010000012","4010000013"]}`)
+		request("POST", product+"/sync", productTokenINTL, nil, nil, 204)
+		collect(key)
+	}
+	before := intlReads.Load() - reads
+	reads = intlReads.Load()
+	intlInventory.Store(`{"app_ids":["1332010","1145360","4010000001","4010000002","4010000003"]}`)
+	for _, key := range keys {
+		collect(key)
+	}
+	after := intlReads.Load() - reads
+	if before != 3 || after != 1 {
+		t.Fatalf("inventory reads for three accepted requests: explicit=%d on demand=%d", before, after)
+	}
+	t.Logf("bulk intake: %d → %d inventory reads for three accepted collection requests", before, after)
 }
 
 type playersFixture struct{}

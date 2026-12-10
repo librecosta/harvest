@@ -20,6 +20,7 @@ import (
 const maxRequestSources = 40
 
 var ErrRequestLimit = errors.New("collection request limit reached")
+var ErrInventoryMember = fmt.Errorf("%w: source is outside the product inventory", ErrInvalid)
 
 type RequestSpec struct {
 	Execution  string   `json:"execution"`
@@ -225,7 +226,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 					return err
 				}
 				if !member {
-					return fmt.Errorf("%w: source %s is outside the product inventory", ErrInvalid, key)
+					return ErrInventoryMember
 				}
 			}
 		}

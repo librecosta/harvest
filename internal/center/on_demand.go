@@ -19,6 +19,17 @@ func (a *api) createCollectionRequest(c fiber.Ctx) error {
 		return reply(c, 0, nil, err)
 	}
 	request, err := a.collection.RequestCollection(c.Context(), owner, c.Params("provider"), input)
+	if errors.Is(err, collection.ErrInventoryMember) {
+		// Only synchronize the authenticated registration when Harvest cannot
+		// already confirm membership. The rejected attempt created no work.
+		if err := a.registry.SyncSource(c.Context(), owner); err != nil {
+			if errors.Is(err, registry.ErrSourceSync) {
+				return errorResponse(c, 502, "product_inventory_sync_failed")
+			}
+			return reply(c, 0, nil, err)
+		}
+		request, err = a.collection.RequestCollection(c.Context(), owner, c.Params("provider"), input)
+	}
 	if errors.Is(err, collection.ErrRequestLimit) {
 		return errorResponse(c, 429, "collection_request_limit")
 	}
