@@ -2,7 +2,7 @@ name: harvest
 
 services:
   harvest:
-    image: "${HARVEST_IMAGE:-harvest:local}"
+    image: "${HARVEST_IMAGE:?Set HARVEST_IMAGE to the selected Harvest image}"
     ports:
       - "127.0.0.1:${HARVEST_HTTP_PORT:-8080}:8080"
     networks:

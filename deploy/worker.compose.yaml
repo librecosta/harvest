@@ -2,7 +2,7 @@ name: harvest-worker
 
 services:
   worker:
-    image: "${HARVEST_IMAGE:-harvest:local}"
+    image: "${HARVEST_IMAGE:?Set HARVEST_IMAGE to the selected Harvest image}"
     command: ["worker", "--config", "/etc/harvest/worker.yaml"]
     volumes:
       - type: bind

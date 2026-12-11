@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+for suite in center worker; do
+  database="${suite}_native_test"
+  docker exec "$POSTGRES_CONTAINER" createdb -U postgres "$database"
+  cat > "$RUNNER_TEMP/$suite.yaml" <<EOF
+http:
+  listen: 127.0.0.1:18080
+database:
+  host: 127.0.0.1
+  name: $database
+  port: 5432
+  user: postgres
+  password: release-fixture
+  tls_mode: disable
+auth:
+  operators:
+    - name: operator
+      token: release-candidate-operator-credential
+EOF
+  ./bin/harvest migrate up --config "$RUNNER_TEMP/$suite.yaml"
+done
+task check:native "TEST_CONFIG=$RUNNER_TEMP/center.yaml"
+task check:native:workers "TEST_CONFIG=$RUNNER_TEMP/worker.yaml"

@@ -1,5 +1,6 @@
 **
 !bin/
 !bin/linux/
-!bin/linux/**
+!bin/linux/*/
+!bin/linux/*/harvest
 !LICENSE

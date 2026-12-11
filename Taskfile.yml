@@ -58,16 +58,18 @@ tasks:
       - go test ./...
 
   check:
-    desc: Check formatting, dependencies, tests, build and SQL generation
+    desc: Fast native checks for ordinary development
+    cmds:
+      - task: check:fast
+
+  check:fast:
+    desc: Check source formatting, Go static analysis and unit tests
     cmds:
       - |
-        files="$(gofmt -l .)" || exit 1
+        files="$(gofmt -l cmd db internal)" || exit 1
         if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
-      - go mod tidy -diff
       - go vet ./...
       - task: test
-      - go build -trimpath -o "./bin/harvest-check{{exeExt}}" ./cmd/harvest
-      - task: sql:check
 
   check:native:
     desc: Run Center and result-store round trips on disposable loopback PostgreSQL

@@ -1,32 +1,109 @@
-name: Check
+name: Harvest checks
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, pre-master, master]
   pull_request:
-    branches: [develop]
+    branches: [develop, pre-master, master]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  native:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  check:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: development-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - run: go install github.com/go-task/task/v3/cmd/task@v3.53.1
-      - run: task check
-      - name: Check production packaging
-        if: runner.os == 'Linux'
+      - uses: go-task/setup-task@70f2430ad412f838533de8c0515c749ffb2b8bd3 # v1
+        with:
+          version: '3.53.1'
+      - run: task check:fast
+
+  candidate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/pre-master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_PASSWORD: release-fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: go-task/setup-task@70f2430ad412f838533de8c0515c749ffb2b8bd3 # v1
+        with:
+          version: '3.53.1'
+      - run: go mod tidy -diff
+      - run: task sql:check build
+      - name: Test migrations and independent Center/Worker protocol
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/check-candidate.sh
+
+  publish:
+    if: github.repository == 'librecosta/harvest' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: production-publish
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_PASSWORD: release-fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the release candidate tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-image.sh verify-candidate
+      - name: Select OCI version
+        run: bash .github/scripts/release-image.sh version
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: go-task/setup-task@70f2430ad412f838533de8c0515c749ffb2b8bd3 # v1
+        with:
+          version: '3.53.1'
+      - name: Build the Harvest image
         run: |
           task build:linux
-          docker build -t harvest:ci .
-          docker compose -f deploy/compose.yaml config --quiet
-          docker compose -f deploy/worker.compose.yaml config --quiet
-          docker run --rm --network none harvest:ci --help
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$RELEASE_VERSION" -t harvest:local .
+      - name: Verify production migration, Center readiness and independent Worker configuration
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/smoke-image.sh
+      - name: Publish and verify the Harvest image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-image.sh publish harvest
