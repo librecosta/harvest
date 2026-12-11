@@ -5,15 +5,17 @@ services:
     image: "${HARVEST_IMAGE:-harvest:local}"
     ports:
       - "127.0.0.1:${HARVEST_HTTP_PORT:-8080}:8080"
+    networks:
+      default:
+        gw_priority: 1
+      backend: {}
     volumes:
       - type: bind
-        source: "${HARVEST_CONFIG:-../conf/center.yaml}"
+        source: "${HARVEST_CONFIG:-./center.yaml}"
         target: /etc/harvest/center.yaml
         read_only: true
         bind:
           create_host_path: false
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     read_only: true
     restart: unless-stopped
     stop_grace_period: 20s
@@ -23,33 +25,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  worker:
-    profiles: [worker]
-    image: "${HARVEST_IMAGE:-harvest:local}"
-    command: ["worker", "--config", "/etc/harvest/worker.yaml"]
-    depends_on:
-      harvest:
-        condition: service_healthy
-    volumes:
-      - type: bind
-        source: "${HARVEST_WORKER_CONFIG:-../conf/worker.yaml}"
-        target: /etc/harvest/worker.yaml
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: "${HARVEST_WORKER_STATE:-../.harvest/worker-state}"
-        target: /var/lib/harvest
-        bind:
-          create_host_path: false
-    healthcheck:
-      test: ["CMD", "/harvest", "healthcheck", "--worker", "--config", "/etc/harvest/worker.yaml"]
-      timeout: 5s
-    read_only: true
-    restart: unless-stopped
-    stop_grace_period: 10s
-    logging:
-      driver: local
-      options:
-        max-size: "10m"
-        max-file: "3"
+networks:
+  backend:
+    name: librecosta-backend
+    external: true

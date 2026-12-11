@@ -1,0 +1,13 @@
+name: worker-intl
+center:
+  url: "https://harvest.example.invalid"
+  token: "<matching-worker-token>"
+http:
+  listen: "127.0.0.1:18083"
+state_file: /var/lib/harvest/cooldowns.json
+concurrency: 4
+egress:
+  profiles:
+    - name: local
+      mode: direct
+      direct_region: us # replace with the actual egress location

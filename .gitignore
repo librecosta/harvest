@@ -17,6 +17,10 @@ go.work.sum
 # Local runtime, deployment inputs and credentials
 /.harvest/
 /.local/
+/deploy/center.yaml
+/deploy/worker.yaml
+/deploy/migrate.yaml
+/deploy/worker-state/
 .env
 .env.*
 /conf/*

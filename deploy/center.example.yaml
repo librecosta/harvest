@@ -1,0 +1,26 @@
+http:
+  listen: "0.0.0.0:8080"
+database:
+  host: librecosta-postgres
+  port: 5432
+  name: harvest
+  user: harvest_runtime
+  password: "<runtime-password>"
+  tls_mode: disable # private same-host backend only; otherwise use verify-full
+  max_connections: 8
+auth:
+  operators:
+    - name: admin
+      token: "<dedicated-admin-operator-token>"
+  workers:
+    - name: worker-cn
+      token: "<worker-cn-token>"
+    - name: worker-intl
+      token: "<worker-intl-token>"
+  products:
+    - name: gofurry
+      token: "<gofurry-results-token>"
+  source_credentials:
+    - name: gofurry-inventory
+      origin: "https://gofurry-management.example.invalid"
+      token: "<gofurry-inventory-token>"

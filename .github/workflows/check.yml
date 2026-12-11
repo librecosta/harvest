@@ -22,8 +22,11 @@ jobs:
           go-version-file: go.mod
       - run: go install github.com/go-task/task/v3/cmd/task@v3.53.1
       - run: task check
-      - name: Validate deployment Compose files
+      - name: Check production packaging
         if: runner.os == 'Linux'
         run: |
-          docker compose -f deploy/compose.yaml --profile worker config --quiet
-          docker compose -f deploy/compose.yaml -f deploy/compose.cn.yaml --profile worker config --quiet
+          task build:linux
+          docker build -t harvest:ci .
+          docker compose -f deploy/compose.yaml config --quiet
+          docker compose -f deploy/worker.compose.yaml config --quiet
+          docker run --rm --network none harvest:ci --help

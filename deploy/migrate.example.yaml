@@ -1,0 +1,8 @@
+database:
+  host: librecosta-postgres
+  port: 5432
+  name: harvest
+  user: harvest_migrator
+  password: "<migrator-password>"
+  tls_mode: disable # private same-host backend only; otherwise use verify-full
+  max_connections: 2
