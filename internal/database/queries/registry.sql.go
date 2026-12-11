@@ -43,7 +43,7 @@ func (q *Queries) AddSourceMembers(ctx context.Context, arg AddSourceMembersPara
 }
 
 const getProductSource = `-- name: GetProductSource :one
-SELECT id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
 WHERE id = $1
 `
 
@@ -53,7 +53,6 @@ func (q *Queries) GetProductSource(ctx context.Context, id uuid.UUID) (HarvestV2
 	err := row.Scan(
 		&i.ID,
 		&i.ProductKey,
-		&i.Region,
 		&i.Provider,
 		&i.Endpoint,
 		&i.CredentialRef,
@@ -71,15 +70,14 @@ func (q *Queries) GetProductSource(ctx context.Context, id uuid.UUID) (HarvestV2
 }
 
 const insertProductSource = `-- name: InsertProductSource :one
-INSERT INTO harvest_v2.product_sources (id, product_key, region, provider, endpoint, credential_ref, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+INSERT INTO harvest_v2.product_sources (id, product_key, provider, endpoint, credential_ref, enabled)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
 `
 
 type InsertProductSourceParams struct {
 	ID            uuid.UUID
 	ProductKey    string
-	Region        string
 	Provider      string
 	Endpoint      string
 	CredentialRef string
@@ -90,7 +88,6 @@ func (q *Queries) InsertProductSource(ctx context.Context, arg InsertProductSour
 	row := q.db.QueryRow(ctx, insertProductSource,
 		arg.ID,
 		arg.ProductKey,
-		arg.Region,
 		arg.Provider,
 		arg.Endpoint,
 		arg.CredentialRef,
@@ -100,7 +97,6 @@ func (q *Queries) InsertProductSource(ctx context.Context, arg InsertProductSour
 	err := row.Scan(
 		&i.ID,
 		&i.ProductKey,
-		&i.Region,
 		&i.Provider,
 		&i.Endpoint,
 		&i.CredentialRef,
@@ -118,7 +114,7 @@ func (q *Queries) InsertProductSource(ctx context.Context, arg InsertProductSour
 }
 
 const listActiveProductSources = `-- name: ListActiveProductSources :many
-SELECT id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
 WHERE provider = $1 AND enabled AND revoked_at IS NULL
 ORDER BY id
 `
@@ -135,7 +131,6 @@ func (q *Queries) ListActiveProductSources(ctx context.Context, provider string)
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProductKey,
-			&i.Region,
 			&i.Provider,
 			&i.Endpoint,
 			&i.CredentialRef,
@@ -160,8 +155,8 @@ func (q *Queries) ListActiveProductSources(ctx context.Context, provider string)
 }
 
 const listProductSources = `-- name: ListProductSources :many
-SELECT id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
-ORDER BY product_key, region, provider, id
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+ORDER BY product_key, provider, id
 `
 
 func (q *Queries) ListProductSources(ctx context.Context) ([]HarvestV2ProductSource, error) {
@@ -176,7 +171,6 @@ func (q *Queries) ListProductSources(ctx context.Context) ([]HarvestV2ProductSou
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProductKey,
-			&i.Region,
 			&i.Provider,
 			&i.Endpoint,
 			&i.CredentialRef,
@@ -201,7 +195,7 @@ func (q *Queries) ListProductSources(ctx context.Context) ([]HarvestV2ProductSou
 }
 
 const lockProductSourceForSync = `-- name: LockProductSourceForSync :one
-SELECT id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
 WHERE id = $1 AND enabled AND revoked_at IS NULL
 FOR UPDATE
 `
@@ -212,7 +206,6 @@ func (q *Queries) LockProductSourceForSync(ctx context.Context, id uuid.UUID) (H
 	err := row.Scan(
 		&i.ID,
 		&i.ProductKey,
-		&i.Region,
 		&i.Provider,
 		&i.Endpoint,
 		&i.CredentialRef,
@@ -338,7 +331,7 @@ const revokeProductSource = `-- name: RevokeProductSource :one
 UPDATE harvest_v2.product_sources
 SET enabled = false, revoked_at = clock_timestamp(), revision = revision + 1
 WHERE id = $1 AND revision = $2 AND revoked_at IS NULL
-RETURNING id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
 `
 
 type RevokeProductSourceParams struct {
@@ -352,7 +345,6 @@ func (q *Queries) RevokeProductSource(ctx context.Context, arg RevokeProductSour
 	err := row.Scan(
 		&i.ID,
 		&i.ProductKey,
-		&i.Region,
 		&i.Provider,
 		&i.Endpoint,
 		&i.CredentialRef,
@@ -373,7 +365,7 @@ const updateProductSource = `-- name: UpdateProductSource :one
 UPDATE harvest_v2.product_sources
 SET endpoint = $1, credential_ref = $2, enabled = $3, revision = revision + 1
 WHERE id = $4 AND revision = $5 AND revoked_at IS NULL
-RETURNING id, product_key, region, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
 `
 
 type UpdateProductSourceParams struct {
@@ -396,7 +388,6 @@ func (q *Queries) UpdateProductSource(ctx context.Context, arg UpdateProductSour
 	err := row.Scan(
 		&i.ID,
 		&i.ProductKey,
-		&i.Region,
 		&i.Provider,
 		&i.Endpoint,
 		&i.CredentialRef,

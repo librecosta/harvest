@@ -146,7 +146,7 @@ WHERE c.provider = sqlc.arg(provider) AND c.content_hash = ANY(sqlc.arg(hashes):
 
 -- name: ResolveResultSource :one
 SELECT id FROM harvest_v2.product_sources
-WHERE product_key = $1 AND region = $2 AND provider = $3 AND revoked_at IS NULL;
+WHERE product_key = $1 AND provider = $2 AND revoked_at IS NULL;
 
 -- name: GetResultRetention :one
 SELECT revision, buffer_days, run_days, work_days, orphan_days FROM harvest_v2.result_retention WHERE singleton;

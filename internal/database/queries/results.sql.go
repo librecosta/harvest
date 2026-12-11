@@ -388,17 +388,16 @@ func (q *Queries) RecoverResultContent(ctx context.Context, arg RecoverResultCon
 
 const resolveResultSource = `-- name: ResolveResultSource :one
 SELECT id FROM harvest_v2.product_sources
-WHERE product_key = $1 AND region = $2 AND provider = $3 AND revoked_at IS NULL
+WHERE product_key = $1 AND provider = $2 AND revoked_at IS NULL
 `
 
 type ResolveResultSourceParams struct {
 	ProductKey string
-	Region     string
 	Provider   string
 }
 
 func (q *Queries) ResolveResultSource(ctx context.Context, arg ResolveResultSourceParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, resolveResultSource, arg.ProductKey, arg.Region, arg.Provider)
+	row := q.db.QueryRow(ctx, resolveResultSource, arg.ProductKey, arg.Provider)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err

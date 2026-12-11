@@ -6,6 +6,9 @@ Go migration that backfills Web domain identities with the same public-suffix
 rules as inventory sync. SQL input lives in `db/queries`, with output in
 `internal/database/queries`.
 
+A current source registration is unique by product key and provider. A product credential selects that product. Each provider retains an independent source UUID and result cursor.
+Migration 00004 retains the former identity fields in product_source_region_history and stops on active identity conflicts.
+
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common

@@ -24,7 +24,6 @@ var (
 
 type Registration struct {
 	ProductKey    string `json:"product_key"`
-	Region        string `json:"region"`
 	Provider      string `json:"provider"`
 	Endpoint      string `json:"endpoint"`
 	CredentialRef string `json:"credential_ref"`
@@ -77,7 +76,7 @@ func sourceView(r q.HarvestV2ProductSource) Source {
 	return Source{
 		ID: r.ID,
 		Registration: Registration{
-			ProductKey: r.ProductKey, Region: r.Region, Provider: r.Provider,
+			ProductKey: r.ProductKey, Provider: r.Provider,
 			Endpoint: r.Endpoint, CredentialRef: r.CredentialRef, Enabled: r.Enabled,
 		},
 		RevokedAt: r.RevokedAt, Revision: r.Revision, MemberVersion: r.MemberVersion, MemberCount: r.MemberCount,
@@ -85,14 +84,14 @@ func sourceView(r q.HarvestV2ProductSource) Source {
 	}
 }
 
-// Register creates a new source for a product, region, and Provider. A revoked identity can be re-registered with a new ID.
+// Register creates a new source for a product and provider. A revoked identity can be re-registered with a new ID.
 func (s *Service) Register(ctx context.Context, in Registration) (Source, error) {
-	if !provider.Identifier(in.ProductKey) || (in.Region != "cn" && in.Region != "intl") || !supportedProvider(in.Provider) ||
+	if !provider.Identifier(in.ProductKey) || !supportedProvider(in.Provider) ||
 		!provider.Identifier(in.CredentialRef) || !validEndpoint(in.Endpoint) {
 		return Source{}, ErrInvalid
 	}
 	r, err := s.db.InsertProductSource(ctx, q.InsertProductSourceParams{
-		ID: uuid.NewV7(), ProductKey: in.ProductKey, Region: in.Region, Provider: in.Provider,
+		ID: uuid.NewV7(), ProductKey: in.ProductKey, Provider: in.Provider,
 		Endpoint: in.Endpoint, CredentialRef: in.CredentialRef, Enabled: in.Enabled,
 	})
 	var pgErr *pgconn.PgError

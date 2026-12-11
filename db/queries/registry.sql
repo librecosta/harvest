@@ -1,11 +1,11 @@
 -- name: InsertProductSource :one
-INSERT INTO harvest_v2.product_sources (id, product_key, region, provider, endpoint, credential_ref, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO harvest_v2.product_sources (id, product_key, provider, endpoint, credential_ref, enabled)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: ListProductSources :many
 SELECT * FROM harvest_v2.product_sources
-ORDER BY product_key, region, provider, id;
+ORDER BY product_key, provider, id;
 
 -- name: GetProductSource :one
 SELECT * FROM harvest_v2.product_sources

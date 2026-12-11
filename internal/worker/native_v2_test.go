@@ -150,7 +150,7 @@ func TestNativeV2CenterAndTwoWorkers(t *testing.T) {
 			}
 		}
 	}
-	management(http.MethodPost, "/product-sources", registry.Registration{ProductKey: name, Region: "cn", Provider: "steam",
+	management(http.MethodPost, "/product-sources", registry.Registration{ProductKey: name, Provider: "steam",
 		Enabled: true, Endpoint: upstream.URL, CredentialRef: "native-fixture"}, nil, http.StatusCreated)
 	var plan collection.Plan
 	anchor := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)

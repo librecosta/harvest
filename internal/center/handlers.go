@@ -170,13 +170,12 @@ func (a *api) resultSource(c fiber.Ctx) (uuid.UUID, error) {
 	if provider != "steam" && provider != "web" {
 		return uuid.Nil(), results.ErrInvalid
 	}
-	name, _ := c.Locals(principalKey{}).(string)
-	key, region, ok := strings.Cut(name, "/")
-	if !ok {
+	key, ok := c.Locals(principalKey{}).(string)
+	if !ok || key == "" {
 		return uuid.Nil(), results.ErrAccess
 	}
 	source, err := queries.New(a.pool).ResolveResultSource(c.Context(), queries.ResolveResultSourceParams{
-		ProductKey: key, Region: region, Provider: provider,
+		ProductKey: key, Provider: provider,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = results.ErrAccess

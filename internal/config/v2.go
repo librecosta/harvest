@@ -59,10 +59,6 @@ func LoadV2Center(path string) (V2Center, error) {
 		names := make(map[string]struct{})
 		for _, credential := range credentials {
 			nameValid := v2Name.MatchString(credential.Name)
-			if role == 1 {
-				key, region, ok := strings.Cut(credential.Name, "/")
-				nameValid = ok && v2Name.MatchString(key) && (region == "cn" || region == "intl")
-			}
 			originValid := credential.Origin == ""
 			if role == 2 {
 				origin, err := url.Parse(credential.Origin)

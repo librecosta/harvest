@@ -53,7 +53,7 @@ func TestNativeV2Center(t *testing.T) {
 	const productTokenINTL = "v2-local-test-intl-credential-0123456789"
 	const sourceToken = "v2-local-test-source-credential-0123456789"
 	key := fmt.Sprintf("fixture-%x", time.Now().UnixNano())
-	cfg.Auth.Products = []config.V2Credential{{Name: key + "/cn", Token: productTokenCN}, {Name: key + "/intl", Token: productTokenINTL}}
+	cfg.Auth.Products = []config.V2Credential{{Name: key + "-first", Token: productTokenCN}, {Name: key + "-second", Token: productTokenINTL}}
 
 	ops := cfg.Auth.Operators[0].Token
 
@@ -159,7 +159,7 @@ func TestNativeV2Center(t *testing.T) {
 		output *registry.Source
 	}{{"cn", &cn}, {"intl", &intl}} {
 		request("POST", management+"/product-sources", ops, registry.Registration{
-			ProductKey: key, Region: source.region, Provider: "steam", Enabled: true,
+			ProductKey: map[string]string{"cn": key + "-first", "intl": key + "-second"}[source.region], Provider: "steam", Enabled: true,
 			Endpoint: upstream.URL + "/" + source.region, CredentialRef: "test-snapshot",
 		}, source.output, 201)
 	}
@@ -301,7 +301,7 @@ func TestNativeV2Center(t *testing.T) {
 		map[string]int64{"revision": intl.Revision}, nil, 200)
 	var replacement registry.Source
 	request("POST", management+"/product-sources", ops, registry.Registration{
-		ProductKey: key, Region: "intl", Provider: "steam", Enabled: true,
+		ProductKey: key + "-second", Provider: "steam", Enabled: true,
 		Endpoint: upstream.URL + "/intl", CredentialRef: "test-snapshot",
 	}, &replacement, 201)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)

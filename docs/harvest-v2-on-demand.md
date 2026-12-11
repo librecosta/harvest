@@ -1,6 +1,6 @@
 # Product collection requests
 
-A product sends its regional Bearer credential to `/internal/v2/product`.
+A product sends its product Bearer credential to `/internal/v2/product`.
 Manual acquisition requires active membership. Prefill accepts an unregistered
 Steam AppID or public Web origin. Only the registered requester can access it.
 

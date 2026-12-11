@@ -16,7 +16,7 @@ auth:
     - name: "worker-01"
       token: "REPLACE_WITH_RANDOM_WORKER_CREDENTIAL"
   # products:
-  #   - name: "example-product/cn"
+  #   - name: "example-product"
   #     token: "REPLACE_WITH_RANDOM_PRODUCT_CREDENTIAL"
   # source_credentials:
   #   - name: "example-product-inventory"

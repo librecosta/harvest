@@ -110,9 +110,9 @@ func TestNativeSourceRouting(t *testing.T) {
 		}
 	}
 	owner, steam := uuid.NewV7(), uuid.NewV7()
-	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.product_sources (id,product_key,region,provider,endpoint,credential_ref,enabled)
-		VALUES ($1,'route-fixture','cn','web','http://127.0.0.1/web','fixture',true),
-			($2,'route-fixture','cn','steam','http://127.0.0.1/steam','fixture',true)`, owner, steam)
+	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.product_sources (id,product_key,provider,endpoint,credential_ref,enabled)
+		VALUES ($1,'route-fixture','web','http://127.0.0.1/web','fixture',true),
+			($2,'route-fixture','steam','http://127.0.0.1/steam','fixture',true)`, owner, steam)
 	must(err)
 	web := func(name string) collection.CollectionRequest {
 		t.Helper()

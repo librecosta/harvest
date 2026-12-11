@@ -31,8 +31,8 @@ func TestNativeOnDemandWorkSharing(t *testing.T) {
 	defer pool.Close()
 	service := collection.New(pool, nil)
 	owner, other := uuid.NewV7(), uuid.NewV7()
-	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.product_sources (id,product_key,region,provider,endpoint,credential_ref,enabled)
-		VALUES ($1,'v2d-fixture','cn','steam','http://127.0.0.1/cn','test',true), ($2,'v2d-fixture','intl','steam','http://127.0.0.1/intl','test',true)`, owner, other)
+	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.product_sources (id,product_key,provider,endpoint,credential_ref,enabled)
+		VALUES ($1,'v2d-fixture','steam','http://127.0.0.1/cn','test',true), ($2,'v2d-fixture-other','steam','http://127.0.0.1/intl','test',true)`, owner, other)
 	if err != nil {
 		t.Fatal(err)
 	}

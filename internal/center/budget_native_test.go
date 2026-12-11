@@ -100,7 +100,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		must(json.UnmarshalRead(reply.Body, output))
 	}
 
-	_, err = a.registry.Register(ctx, registry.Registration{ProductKey: "budget-fixture", Region: "cn", Provider: "steam", Enabled: true,
+	_, err = a.registry.Register(ctx, registry.Registration{ProductKey: "budget-fixture", Provider: "steam", Enabled: true,
 		Endpoint: upstream.URL, CredentialRef: "budget-source"})
 	must(err)
 	missedSlots := slot.Add(-24 * time.Hour)

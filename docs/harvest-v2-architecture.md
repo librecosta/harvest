@@ -15,7 +15,7 @@ receipt together. Retried receipts do not apply results twice.
 
 ## Quota and routing
 
-Markets and languages are independent of product region and physical egress.
+Markets and languages are independent of product identity and physical egress.
 Steam uses the configured INTL set. Web content can use Auto. A fixed Web
 region or set constrains retries. Recent success influences route selection.
 Web 401 and 403 are observations of the individual site. A 429 stops the
@@ -89,6 +89,6 @@ resource limit, separate from upstream request budgeting.
 The result store holds latest evidence, content addressed by semantic hash and
 a bounded change buffer. Snapshot pagination produces a consistent boundary for
 incremental polling. Membership changes and aged-out cursors trigger a new
-snapshot. GoFurry projects results and applies its regional cursor in a single
+snapshot. GoFurry projects results and applies its provider-specific cursor in a single
 transaction. Admin owns operator identity, CSRF and audit, then forwards
 supported operations to Center.

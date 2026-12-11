@@ -177,7 +177,6 @@ type HarvestV2NetworkWorker struct {
 type HarvestV2ProductSource struct {
 	ID             uuid.UUID
 	ProductKey     string
-	Region         string
 	Provider       string
 	Endpoint       string
 	CredentialRef  string
@@ -190,6 +189,13 @@ type HarvestV2ProductSource struct {
 	LastSyncAt     *time.Time
 	LastSyncResult string
 	SyncVersion    int64
+}
+
+type HarvestV2ProductSourceRegionHistory struct {
+	ProductSourceID uuid.UUID
+	ProductKey      string
+	Provider        string
+	Region          string
 }
 
 type HarvestV2ResultBuffer struct {
