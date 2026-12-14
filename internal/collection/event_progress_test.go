@@ -155,7 +155,7 @@ func TestNativeEventCheckpoint(t *testing.T) {
 	}
 }
 
-func TestHistoryUsesBothLanguagesAndPriceUsesOneMarket(t *testing.T) {
+func TestHistoryUsesBothLanguagesAndPriceDefaultsToHK(t *testing.T) {
 	for _, kind := range []string{"steam.events", "steam.price"} {
 		scopes, err := normalizedRequestScopes(kind, defaultScopes(kind))
 		if err != nil {

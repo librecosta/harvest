@@ -38,6 +38,16 @@ follow a gap to the last confirmed head for a covered source. An interrupted
 backfill keeps its checkpoint. Repeat the manual history request to resume it.
 An invalid anchor or cycle requires a fresh walk.
 
-Configure a separate `steam.price` plan with `schinese`, `HK` and `INTL`
-on the same schedule as `steam.details`. It emits only the filtered HKD
-price. Keep CN and US quotes in their existing details requests.
+Use one `steam.price` plan at the Details frequency. Keep HK as the default.
+Select additional markets explicitly in that plan. Each selected market
+gets one Work per AppID, using `schinese`, the INTL egress set and one
+filtered Storefront request per attempt. Manual refresh follows the plan.
+
+Supported stores are HK/HKD, TW/TWD, JP/JPY, DE/EUR, BR/BRL, TR/USD,
+RU/RUB and AR/USD. The requested store identifies the observation even
+when currencies match. For TR and AR, a bare US dollar format without the
+regional USD suffix is insufficient evidence and fails validation.
+
+Each Work emits only the requested price. A successful empty array or object without a price completes the work
+with `price_unavailable`. The receipt covers the empty observation. It does
+not replace or renew an earlier quote. Keep CN and US prices in details.
