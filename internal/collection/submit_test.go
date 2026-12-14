@@ -149,3 +149,47 @@ func TestEmptySteamPriceCompletesWithoutChangingFacts(t *testing.T) {
 		t.Fatalf("empty quote: %s %v, %d effects: %v", state, why, len(effects), err)
 	}
 }
+
+func TestRegionalSteamPriceWork(t *testing.T) {
+	plan := PlanSpec{Provider: "steam", Kind: "steam.price", Schedule: ScheduleSpec{Type: FixedInterval, TimeZone: "UTC", Anchor: parseTime(t, "2026-01-01T00:00:00Z"), IntervalSeconds: 86400}}
+	quotes := map[string]string{"HK": "HKD", "TW": "TWD", "JP": "JPY", "DE": "EUR", "BR": "BRL", "TR": "USD", "RU": "RUB", "AR": "USD"}
+	for market := range quotes {
+		plan.Scopes = append(plan.Scopes, Scope{Language: "schinese", Market: market})
+	}
+	plan, _, err := plan.validate()
+	if err != nil || len(plan.Scopes) != 8 {
+		t.Fatal(plan, err)
+	}
+	for _, scope := range plan.Scopes {
+		req := provider.Request{Provider: "steam", Kind: plan.Kind, Key: "1735700", Scope: provider.Conditions{Language: scope.Language, Market: scope.Market, EgressSet: scope.EgressSet}}
+		if provider.MaxRequests(req) != 1 || scope.EgressSet != "INTL" {
+			t.Fatal(req)
+		}
+		count := 0
+		result, err := provider.Collect(t.Context(), req, assetFixture(func(r *http.Request) (*http.Response, error) {
+			count++
+			if r.URL.RequestURI() != "/api/appdetails?appids=1735700&cc="+scope.Market+"&filters=price_overview&l=schinese" {
+				t.Fatal(r.URL)
+			}
+			formatted := ""
+			if quotes[scope.Market] == "USD" {
+				formatted = "$13.00 USD"
+			}
+			body := `{"1735700":{"success":true,"data":{"price_overview":{"currency":"` + quotes[scope.Market] + `","initial":1300,"final":1300,"discount_percent":0,"final_formatted":"` + formatted + `"}}}}`
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}))
+		if err != nil || count != 1 || result.State != "succeeded" {
+			t.Fatalf("%v %v %v", scope, result, err)
+		}
+		effects, _, err := submission(req, result, "US")
+		expected := `{"language":"schinese","market":"` + scope.Market + `"}`
+		if err != nil || len(effects) != 1 || effects[0].Section != "price" ||
+			effects[0].ConditionKey != expected || effects[0].EgressRegion != "US" {
+			t.Fatal(scope, effects, err)
+		}
+	}
+	plan.Scopes = append(plan.Scopes, plan.Scopes[0])
+	if _, _, err := plan.validate(); err == nil {
+		t.Fatal("duplicate market")
+	}
+}

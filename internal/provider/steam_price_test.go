@@ -66,8 +66,18 @@ func TestSteamPriceOnly(t *testing.T) {
 			}
 		}
 	}
-	req.Scope.Market = "US"
-	if MaxRequests(req) != 0 {
-		t.Fatal("independent US price work allowed")
+	for _, market := range []string{"US", "CN", "ZZ"} {
+		req.Scope.Market = market
+		if MaxRequests(req) != 0 {
+			t.Fatalf("independent %s price work allowed", market)
+		}
+	}
+	req.Scope.Market = "TR"
+	us := strings.NewReplacer("HKD", "USD", `"final":800`, `"final":800,"final_formatted":"$8.00"`).Replace(price)
+	res, err := Collect(t.Context(), req, browseTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(us)), Request: r}, nil
+	}))
+	if err != nil || res.Code != "source_invalid" {
+		t.Fatal("accepted unverified regional USD", res, err)
 	}
 }

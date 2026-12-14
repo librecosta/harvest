@@ -65,8 +65,8 @@ func (s Scope) normalized(kind string) (Scope, error) {
 	market := s.Market == "CN" || s.Market == "US" || s.Market == "HK"
 	switch kind {
 	case "steam.price":
-		if s.Language != "schinese" || s.Market != "HK" || s.Resolver != "" {
-			return Scope{}, errors.New("Steam price requires schinese and HK")
+		if s.Language != "schinese" || provider.SteamPriceCurrency(s.Market) == "" || s.Resolver != "" {
+			return Scope{}, errors.New("Steam price requires schinese and a supported price-only market")
 		}
 	case "steam.details", "steam.assets":
 		if !language || !market || s.Resolver != "" {

@@ -287,7 +287,7 @@ func normalizeSteamDetails(t SourceRequest, scope SectionScope, state string, da
 		v, err := ResultObject[steamPrice](data)
 		valid := err == nil && state == "present" && v.steamSource == source
 		if t.Kind == "steam.price" {
-			valid = valid && v.Amounts != nil && v.Amounts.Currency == "HKD"
+			valid = valid && v.Amounts != nil && v.Amounts.Currency == SteamPriceCurrency(strings.ToUpper(t.Scope.Region))
 		}
 		if v.State == "free" {
 			valid = valid && v.Amounts == nil
@@ -351,10 +351,20 @@ func acquireSteamPrice(ctx context.Context, t SourceRequest, network egress.Clie
 	if len(data.Price) == 0 {
 		return steamResult("", resultSection(steamScope(t, "price"), "confirmed_empty", "price_unavailable", steamProvenance(t), steamSegmentBytes))
 	}
-	var amounts steamAmounts
-	if json.Unmarshal(data.Price, &amounts) != nil || !validSteamAmounts(&amounts) || amounts.Currency != "HKD" {
+	var quote struct {
+		steamAmounts
+		InitialFormatted string `json:"initial_formatted"`
+		FinalFormatted   string `json:"final_formatted"`
+	}
+	if json.Unmarshal(data.Price, &quote) != nil || !validSteamAmounts(&quote.steamAmounts) || quote.Currency != SteamPriceCurrency(p.Country) {
 		return steamFailed(t, "source_invalid", "price")
 	}
+	// Regional USD responses include the USD suffix. The US store also
+	// reports currency=USD, but formats the same request with a bare dollar sign.
+	if quote.Currency == "USD" && !strings.HasSuffix(quote.FinalFormatted, " USD") && !strings.HasSuffix(quote.InitialFormatted, " USD") {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	amounts := quote.steamAmounts
 	state := "priced"
 	if *amounts.Final == 0 {
 		state = "zero_price"
