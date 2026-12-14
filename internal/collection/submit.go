@@ -275,6 +275,9 @@ func routeFailure(code, stage string) bool {
 func terminalOutcome(result provider.Result) (state string, reason *string) {
 	switch result.State {
 	case "succeeded":
+		if len(result.Sections) == 1 && result.Sections[0].Kind == "price" && result.Sections[0].State == "confirmed_empty" {
+			return "completed", &result.Sections[0].Evidence
+		}
 		return "completed", nil
 	case "partial":
 		return "partial", &result.Code
@@ -334,6 +337,11 @@ func submission(req provider.Request, result provider.Result, region string) ([]
 		}
 		identity.Sections = append(identity.Sections, semanticSection{Kind: section.Kind, Condition: condition, State: section.State,
 			Evidence: section.Evidence, Hash: hash, ObservedAt: section.ObservedAt, Partial: partial})
+		// A filtered response can confirm a successful check without a quote.
+		// Receipt identity includes the observation, but the last price must not be replaced or renewed.
+		if req.Kind == "steam.price" && section.State == "confirmed_empty" {
+			continue
+		}
 		if section.State != "present" && section.State != "confirmed_empty" {
 			continue
 		}

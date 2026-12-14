@@ -130,3 +130,22 @@ func TestSiteDomainWorkKeys(t *testing.T) {
 		t.Fatalf("unexpected DNS or RDAP Work keys: %v %v", dns, rdap)
 	}
 }
+
+func TestEmptySteamPriceCompletesWithoutChangingFacts(t *testing.T) {
+	req := provider.Request{Provider: "steam", Kind: "steam.price", Key: "570840", Scope: provider.Conditions{Language: "schinese", Market: "HK", EgressSet: "INTL"}}
+	result, err := provider.Collect(t.Context(), req, assetFixture(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"570840":{"success":true,"data":[]}}`)), Request: r}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = provider.Normalize(req, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, why := terminalOutcome(result)
+	effects, _, err := submission(req, result, "US")
+	if err != nil || state != "completed" || why == nil || *why != "price_unavailable" || len(effects) != 0 || requestState([]RequestWork{{State: state}}) != "completed" {
+		t.Fatalf("empty quote: %s %v, %d effects: %v", state, why, len(effects), err)
+	}
+}

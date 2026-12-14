@@ -12,18 +12,25 @@ func TestSteamPriceOnly(t *testing.T) {
 	const price = `{"730":{"success":true,"data":{"price_overview":{"currency":"HKD","initial":1000,"final":800,"discount_percent":20}}}}`
 	for _, tc := range []struct {
 		name, body string
-		valid      bool
+		state      string
 	}{
-		{"discount", price, true},
-		{"full", strings.NewReplacer("800", "1000", ":20}", ":0}").Replace(price), true},
-		{"free", `{"730":{"success":true,"data":{"is_free":true}}}`, false},
-		{"unreleased", `{"730":{"success":true,"data":{"release_date":{"coming_soon":true}}}}`, false},
-		{"unavailable", `{"730":{"success":false}}`, false},
-		{"currency", strings.Replace(price, "HKD", "USD", 1), false},
-		{"wrong key", strings.Replace(price, "730", "731", 1), false},
-		{"ambiguous", strings.Replace(price, "{", `{"731":{},`, 1), false},
-		{"amount", strings.Replace(price, "800", "1100", 1), false},
-		{"discount range", strings.Replace(price, ":20}", ":101}", 1), false},
+		{"discount", price, "priced"},
+		{"zero", strings.NewReplacer(":800", ":0", ":20}", ":100}").Replace(price), "zero_price"},
+		{"empty array", `{"730":{"success":true,"data":[ ]}}`, "confirmed_empty"},
+		{"empty object", `{"730":{"success":true,"data":{}}}`, "confirmed_empty"},
+		{"nonempty array", `{"730":{"success":true,"data":[{}]}}`, "source_invalid"},
+		{"missing data", `{"730":{"success":true}}`, "source_invalid"},
+		{"null data", `{"730":{"success":true,"data":null}}`, "source_invalid"},
+		{"other id", `{"730":{"success":true,"data":{"steam_appid":731}}}`, "source_invalid"},
+		{"full", strings.NewReplacer("800", "1000", ":20}", ":0}").Replace(price), "priced"},
+		{"free", `{"730":{"success":true,"data":{"is_free":true}}}`, "confirmed_empty"},
+		{"unreleased", `{"730":{"success":true,"data":{"release_date":{"coming_soon":true}}}}`, "confirmed_empty"},
+		{"unavailable", `{"730":{"success":false}}`, "price_unavailable"},
+		{"currency", strings.Replace(price, "HKD", "USD", 1), "source_invalid"},
+		{"wrong key", strings.Replace(price, "730", "731", 1), "source_invalid"},
+		{"ambiguous", strings.Replace(price, "{", `{"731":{},`, 1), "source_invalid"},
+		{"amount", strings.Replace(price, "800", "1100", 1), "source_invalid"},
+		{"discount range", strings.Replace(price, ":20}", ":101}", 1), "source_invalid"},
 	} {
 		calls := 0
 		res, err := Collect(t.Context(), req, browseTransport(func(r *http.Request) (*http.Response, error) {
@@ -33,10 +40,26 @@ func TestSteamPriceOnly(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
 		}))
-		if err != nil || calls != 1 || len(res.Sections) != 1 || res.Sections[0].Kind != "price" || (res.State == "succeeded") != tc.valid || (len(res.Sections[0].Data) > 0) != tc.valid {
-			t.Fatalf("%s: calls=%d state=%s code=%s err=%v", tc.name, calls, res.State, res.Code, err)
+		if err != nil || calls != 1 || len(res.Sections) != 1 || res.Sections[0].Kind != "price" {
+			t.Fatalf("%s: calls=%d err=%v", tc.name, calls, err)
 		}
-		if tc.valid {
+		s := res.Sections[0]
+		if _, err := Normalize(req, res); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		switch tc.state {
+		case "source_invalid", "price_unavailable":
+			if res.State != "failed" || res.Code != tc.state || len(s.Data) > 0 {
+				t.Fatalf("%s: %+v", tc.name, res)
+			}
+		case "confirmed_empty":
+			if res.State != "succeeded" || s.State != "confirmed_empty" || s.Evidence != "price_unavailable" || strings.Contains(string(s.Data), "amounts") {
+				t.Fatalf("%s: %+v", tc.name, res)
+			}
+		default:
+			if res.State != "succeeded" || s.State != "present" || !strings.Contains(string(s.Data), `"state":"`+tc.state+`"`) {
+				t.Fatalf("%s: %+v", tc.name, res)
+			}
 			res.Sections[0].Data = []byte(strings.Replace(string(res.Sections[0].Data), "HKD", "USD", 1))
 			if _, err = Normalize(req, res); err == nil {
 				t.Fatal("Center accepted wrong currency")

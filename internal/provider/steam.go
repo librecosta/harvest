@@ -47,7 +47,7 @@ func steamOperations() []Operation {
 		{Kind: "steam.price", Class: SteamStorefront, NormalizeSource: steamApp,
 			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamPrice, Network: storeNetwork,
 			Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "price")} },
-				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, DiagnosticEvidence: diagnostics}},
+				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, EmptyEvidence: "price_unavailable", DiagnosticEvidence: diagnostics}},
 		{
 			Kind: "steam.details", Class: SteamStorefront, NormalizeSource: steamApp,
 			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamDetails,

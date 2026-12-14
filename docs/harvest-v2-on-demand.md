@@ -40,4 +40,6 @@ An invalid anchor or cycle requires a fresh walk.
 
 Configure a separate `steam.price` plan with `schinese`, `HK` and `INTL`
 on the same schedule as `steam.details`. It emits only the filtered HKD
-price. Keep CN and US quotes in their existing details requests.
+price. A successful empty array or object without a price completes the work
+with `price_unavailable`. The receipt covers the empty observation. It does
+not replace or renew an earlier quote. Keep CN and US prices in details.
