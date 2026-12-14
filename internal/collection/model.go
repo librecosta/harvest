@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"uuid"
+
+	"github.com/librecosta/harvest/internal/provider"
 )
 
 var (
@@ -16,11 +18,12 @@ var (
 
 // Scope records the actual request conditions that distinguish work within a plan.
 type Scope struct {
-	Language     string `json:"language,omitempty"`
-	Market       string `json:"market,omitempty"`
-	EgressRegion string `json:"egress_region,omitempty"`
-	EgressSet    string `json:"egress_set,omitempty"`
-	Resolver     string `json:"resolver,omitempty"`
+	Language     string               `json:"language,omitempty"`
+	Market       string               `json:"market,omitempty"`
+	EgressRegion string               `json:"egress_region,omitempty"`
+	EgressSet    string               `json:"egress_set,omitempty"`
+	Resolver     string               `json:"resolver,omitempty"`
+	Window       provider.EventWindow `json:"window,omitzero"`
 }
 
 func (s Scope) key() string {
@@ -28,10 +31,16 @@ func (s Scope) key() string {
 	if s.EgressSet != "" {
 		key += "/" + s.EgressSet
 	}
+	if s.Window.Count > 0 {
+		key += fmt.Sprintf("/%t/%s/%d/%d", s.Window.History, s.Window.Anchor, s.Window.Count, s.Window.EndDate)
+	}
 	return key
 }
 
 func (s Scope) normalized(kind string) (Scope, error) {
+	if s.Window != (provider.EventWindow{}) {
+		return Scope{}, ErrInvalid
+	}
 	s.Language = strings.ToLower(s.Language)
 	s.Market = strings.ToUpper(s.Market)
 	s.EgressRegion = strings.ToUpper(s.EgressRegion)
@@ -55,6 +64,10 @@ func (s Scope) normalized(kind string) (Scope, error) {
 	language := s.Language == "english" || s.Language == "schinese"
 	market := s.Market == "CN" || s.Market == "US" || s.Market == "HK"
 	switch kind {
+	case "steam.price":
+		if s.Language != "schinese" || s.Market != "HK" || s.Resolver != "" {
+			return Scope{}, errors.New("Steam price requires schinese and HK")
+		}
 	case "steam.details", "steam.assets":
 		if !language || !market || s.Resolver != "" {
 			return Scope{}, errors.New("Steam details and assets require one language and market per scope")
@@ -100,7 +113,7 @@ type PlanSpec struct {
 
 func (p PlanSpec) validate() (PlanSpec, schedule, error) {
 	switch p.Kind {
-	case "steam.details", "steam.assets", "steam.events", "steam.players",
+	case "steam.price", "steam.details", "steam.assets", "steam.events", "steam.players",
 		"web.http", "web.dns", "web.tls", "web.rdap":
 		if !strings.HasPrefix(p.Kind, p.Provider+".") {
 			return PlanSpec{}, schedule{}, ErrInvalid

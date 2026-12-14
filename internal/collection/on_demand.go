@@ -27,6 +27,7 @@ type RequestSpec struct {
 	SourceKeys []string `json:"source_keys"`
 	Kinds      []string `json:"kinds"`
 	Refresh    bool     `json:"refresh,omitempty"`
+	History    bool     `json:"history,omitempty"`
 	WebContent bool     `json:"web_content,omitempty"`
 }
 
@@ -130,6 +131,9 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 			return nil, nil, ErrInvalid
 		}
 	}
+	if input.History && (input.Execution != "manual" || !slices.Contains(kinds, "steam.events")) {
+		return nil, nil, ErrInvalid
+	}
 	slices.Sort(kinds)
 	keys := make([]string, 0, len(input.SourceKeys))
 	for _, raw := range input.SourceKeys {
@@ -145,6 +149,8 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 
 func defaultScopes(kind string) []Scope {
 	switch kind {
+	case "steam.price":
+		return []Scope{{Language: "schinese", Market: "HK"}}
 	case "steam.details", "steam.assets":
 		return []Scope{{Language: "schinese", Market: "CN"}, {Language: "english", Market: "US"}}
 	case "steam.events":
@@ -157,6 +163,10 @@ func defaultScopes(kind string) []Scope {
 }
 
 func requestScopes(ctx context.Context, q *queries.Queries, provider, kind string, input RequestSpec) ([]Scope, error) {
+	if input.History && kind == "steam.events" {
+		// Backfill both requested languages even if a scheduled plan uses only one.
+		return normalizedRequestScopes(kind, defaultScopes(kind))
+	}
 	if provider == "web" && kind == "web.http" && (input.Execution == "prefill" || input.WebContent) {
 		return []Scope{{}}, nil
 	}
@@ -297,10 +307,15 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 			return err
 		}
 	}
+	if input.History && kind == "steam.events" {
+		for i := range scopes {
+			scopes[i].Window = eventHistoryStart()
+		}
+	}
 	if err := insertWork(ctx, q, run, keys, scopes); err != nil {
 		return err
 	}
-	if err := shareWork(ctx, q, run.ID, input.Refresh, true); err != nil {
+	if err := shareWork(ctx, q, run.ID, input.Refresh || input.History && kind == "steam.events", true); err != nil {
 		return err
 	}
 	if err := q.StartCollectionRun(ctx, queries.StartCollectionRunParams{
@@ -343,6 +358,7 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 		if err := json.Unmarshal(item.Scope, &work.Scope); err != nil {
 			return CollectionRequest{}, err
 		}
+		work.Scope.Window = provider.EventWindow{}
 		if providerName == "steam" && work.State == "pending" {
 			work.Scope.EgressRegion, work.Scope.EgressSet = "", "INTL"
 		}
@@ -422,4 +438,31 @@ func (s *Service) Prefill(ctx context.Context, owner uuid.UUID, provider string,
 		out = append(out, PrefillResult{Section: row.Section, Condition: row.ConditionKey, ObservedAt: row.ObservedAt, Data: row.Data})
 	}
 	return out, nil
+}
+
+// EventHistory exposes coverage for a registered product source only.
+func (s *Service) EventHistory(ctx context.Context, owner uuid.UUID, key string) (map[string]string, error) {
+	member, err := s.q.CollectionRequestMember(ctx, queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
+	if err != nil {
+		return nil, err
+	}
+	if !member {
+		return nil, ErrNotFound
+	}
+	rows, err := s.q.SteamProgressStatus(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]string{}
+	for _, row := range rows {
+		switch {
+		case row.Active:
+			states[row.Language] = "running"
+		case row.Unfinished:
+			states[row.Language] = "interrupted"
+		case row.Complete:
+			states[row.Language] = "complete"
+		}
+	}
+	return states, nil
 }

@@ -108,7 +108,7 @@ tasks:
   sql:check:
     desc: Validate Goose migrations and compare generated pgx code
     cmds:
-      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.29.0 -env none -dir db/migrations validate
+      - go run -tags "no_mysql no_sqlite3 no_libsql no_clickhouse no_mssql no_ydb no_vertica no_postgres" github.com/pressly/goose/v3/cmd/goose@v3.30.2 -env none -dir db/migrations validate
       - go run {{.SQLC}} diff
 
   migrate:

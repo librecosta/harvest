@@ -86,13 +86,13 @@ func TestNativeSteamEventResults(t *testing.T) {
 		}
 		return
 	}
-	write("english", event(0, body, `,"commentcount":7,"voteupcount":9`), now, false)
+	write("english", event(0, body, `,"posttime":1600000000,"commentcount":7,"voteupcount":9`), now, false)
 	hash, pos, article := read(eventArticleSection, "0")
-	write("schinese", event(0, body, `,"commentcount":0`), now.Add(time.Second), false)
+	write("schinese", event(0, body, `,"posttime":1600000000,"commentcount":0`), now.Add(time.Second), false)
 	updatedHash, updatedPos, updatedArticle := read(eventArticleSection, "0")
 	_, metricsPos, metrics := read(eventInteractionsSection, "0")
 	if hash != updatedHash || pos != updatedPos || string(article) != string(updatedArticle) ||
-		!strings.Contains(string(article), body) || strings.Contains(string(article), "comment_count") {
+		!strings.Contains(string(article), `"Studio"`) || !strings.Contains(string(article), body) || strings.Contains(string(article), "comment_count") {
 		t.Fatal("a fallback confirmation or changed interaction rewrote or lost the existing article")
 	}
 	var counts provider.SteamEventInteractions
@@ -116,6 +116,17 @@ func TestNativeSteamEventResults(t *testing.T) {
 type eventWire string
 
 func (w eventWire) Do(request *http.Request) (*http.Response, error) {
+	if request.URL.Host == "api.steampowered.com" && strings.Contains(string(w), `"commentcount":7`) {
+		var page struct {
+			Events []struct {
+				AppID int64 `json:"appid"`
+			} `json:"events"`
+		}
+		if err := json.Unmarshal([]byte(w), &page); err != nil {
+			return nil, err
+		}
+		w = eventWire(fmt.Sprintf(`{"appnews":{"appid":%[1]d,"newsitems":[{"appid":%[1]d,"feedname":"steam_community_announcements","title":"Article","date":1600000000,"author":"Studio"}]}}`, page.Events[0].AppID))
+	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 		Body: io.NopCloser(strings.NewReader(string(w))), Request: request}, nil
 }

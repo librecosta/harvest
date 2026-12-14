@@ -29,11 +29,12 @@ var (
 )
 
 type Conditions struct {
-	Language     string `json:"language,omitempty"`
-	Market       string `json:"market,omitempty"`
-	EgressRegion string `json:"egress_region,omitempty"`
-	EgressSet    string `json:"egress_set,omitempty"`
-	Resolver     string `json:"resolver,omitempty"`
+	Language     string      `json:"language,omitempty"`
+	Market       string      `json:"market,omitempty"`
+	EgressRegion string      `json:"egress_region,omitempty"`
+	EgressSet    string      `json:"egress_set,omitempty"`
+	Resolver     string      `json:"resolver,omitempty"`
+	Window       EventWindow `json:"window,omitzero"`
 }
 
 type Request struct {
@@ -142,15 +143,15 @@ func normalizeRequestParams(request Request, op Operation) (jsontext.Value, erro
 		raw = jsontext.Value("{}")
 	}
 	switch request.Kind {
-	case "steam.details", "steam.assets", "steam.events":
+	case "steam.price", "steam.details", "steam.assets", "steam.events":
 		if _, err := Object[struct{}](raw); err != nil {
 			return nil, err
 		}
-		fields := map[string]string{"language": request.Scope.Language}
-		if request.Kind != "steam.events" {
-			fields["store_country"] = request.Scope.Market
+		if request.Kind == "steam.events" {
+			raw, _ = json.Marshal(steamEventsParams{Language: request.Scope.Language, EventWindow: request.Scope.Window})
+			return op.NormalizeParams(raw)
 		}
-		raw, _ = json.Marshal(fields)
+		raw, _ = json.Marshal(steamDetailsParams{Language: request.Scope.Language, Country: request.Scope.Market})
 
 	}
 	return op.NormalizeParams(raw)
