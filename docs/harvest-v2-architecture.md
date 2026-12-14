@@ -44,7 +44,7 @@ compatible reusable evidence.
 | Kind | Upstream evidence |
 | --- | --- |
 | Steam Details | AppDetails yields presence, rich descriptions, market price, screenshots and movie variants in one acquisition. |
-| Steam Assets | StoreBrowse app assets and official image variants. |
+| Steam Assets | StoreBrowse artwork and structured language support in one request. |
 | Steam Events | Localized Store Events articles and interactions keyed by announcement GID. Articles carry the Steam source URL resolved using the Store event ID or the Community announcement ID. Steam News supplements attribution for matching announcements. |
 | Steam Players | Steam Web API current players. Each live hourly slot stands on its own, including a reported zero. |
 | Web HTTP | HTTP status, bounded HTML head metadata, icon references resolved against the document base, technologies and compatible TLS evidence. Scoped requests respect Robots. |
@@ -64,8 +64,13 @@ head, HTTP or TLS evidence. Unobserved fields retain their last known good value
 
 Steam Details and StoreBrowse are complementary. Details retains presence of
 release, compatibility and price fields along with the store's screenshot and
-movie links. StoreBrowse retains distinct original and 2× artwork slots. A
-movie can supply MP4, WebM, DASH or HLS without having to supply all of them.
+movie links. A movie can supply MP4, WebM, DASH or HLS independently.
+StoreBrowse returns separate `assets` and `languages` sections from one GetItems
+request. The former retains original and 2× artwork slots. The latter carries
+the app ID, `store_browse` source and numeric language rows with explicit
+interface, subtitles and full audio flags. Missing flags, ambiguous IDs and
+empty tables cannot replace previous evidence. Either section can succeed
+independently. The request language describes the storefront, not support.
 The Store Events projector distinguishes article evidence from interaction
 counts and identifies real language independently of requested localization.
 Legacy Store announcements can have an explicit zero event GID and a boolean

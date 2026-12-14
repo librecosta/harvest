@@ -102,7 +102,7 @@ func TestSteamAssetsAndEventsPreserveProviderFacts(t *testing.T) {
 		{
 			Request{Provider: "steam", Kind: "steam.assets", Key: "440", Scope: Conditions{Language: "schinese", Market: "US"}},
 			"/IStoreBrowseService/GetItems/v1/",
-			`{"response":{"store_items":[{"item_type":0,"id":440,"visible":true,"success":1,"assets":{"asset_url_format":"steam/apps/440/${FILENAME}?t=123","library_capsule":"` + digest + `/normal.jpg","library_capsule_2x":"` + digest + `/double.jpg"}}]}}`,
+			`{"response":{"store_items":[{"item_type":0,"id":440,"visible":true,"success":1,"assets":{"asset_url_format":"steam/apps/440/${FILENAME}?t=123","library_capsule":"` + digest + `/normal.jpg","library_capsule_2x":"` + digest + `/double.jpg"},` + browseLanguagesFixture + `}]}}`,
 			[]string{"library_capsule", "library_capsule_2x", "normal.jpg", "double.jpg", "zh-cn"},
 		},
 		{
@@ -123,7 +123,11 @@ func TestSteamAssetsAndEventsPreserveProviderFacts(t *testing.T) {
 			}
 			return response(r, 200, "application/json", tc.payload), nil
 		}))
-		if err != nil || result.State != "succeeded" || len(result.Sections) != 1 || calls != MaxRequests(tc.req) {
+		want := 1
+		if tc.req.Kind == SteamAssets {
+			want = 2
+		}
+		if err != nil || result.State != "succeeded" || len(result.Sections) != want || calls != MaxRequests(tc.req) {
 			t.Fatalf("unexpected %s result %+v (%v) after %d requests", tc.req.Kind, result, err, calls)
 		}
 		for _, part := range tc.fragments {
