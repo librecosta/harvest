@@ -282,6 +282,16 @@ type HarvestV2SourceRoute struct {
 	UnavailableUntil *time.Time
 }
 
+type HarvestV2SteamEventProgress struct {
+	AppID      string
+	Language   string
+	Complete   bool
+	Head       string
+	Checkpoint []byte
+	WorkID     *uuid.UUID
+	UpdatedAt  time.Time
+}
+
 type HarvestV2WorkReceipt struct {
 	WorkID          uuid.UUID
 	LeaseGeneration int64

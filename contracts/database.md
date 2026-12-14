@@ -9,6 +9,10 @@ rules as inventory sync. SQL input lives in `db/queries`, with output in
 A current source registration is unique by product key and provider. A product credential selects that product. Each provider retains an independent source UUID and result cursor.
 Migration 00004 retains the former identity fields in product_source_region_history and stops on active identity conflicts.
 
+Migration 00005 permits the HK price plan and stores a Steam traversal
+checkpoint per AppID and requested language. Completed walks keep the head
+and coverage flag. Reapply the deployment grants after migrating.
+
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common

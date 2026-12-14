@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added resumable history and recent-window catch-up for Store Events, with official author matching.
+- Added price-only HKD collection and independent StoreBrowse language and artwork results from one request.
+- Resolved website icon hints against the document base and updated the Go toolchain and dependencies, including steam-go v1.3.14.
+- Added migration 00005 for Steam plan kinds and per-language progress.
+
 ## V0.1-D
 
 - Documented direct and regional-proxy deployments for Web and Steam.

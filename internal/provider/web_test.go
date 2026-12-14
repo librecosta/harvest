@@ -60,6 +60,19 @@ func TestWebPassiveFingerprintFixtures(t *testing.T) {
 	}
 }
 
+func TestWebIconHintsUseDocumentBase(t *testing.T) {
+	base, _ := url.Parse("https://fixture.example.com/home/")
+	value, err := parsePage([]byte(`<html><head>
+		<link rel="icon" href="logo.png?v=1">
+		<base href="/branding/">
+		<link rel="apple-touch-icon" href="logo.png">
+		<link rel="manifest" href="app.json"></head></html>`), "text/html", base, make(webSignals))
+	if err != nil || !slices.Equal(value.Icons, []string{"https://fixture.example.com/branding/logo.png"}) ||
+		len(value.AssetCandidates) != 2 || value.AssetCandidates[0].URL != value.Icons[0] {
+		t.Fatalf("inconsistent icon hints: %+v %v", value, err)
+	}
+}
+
 func TestWebHTMLLimitsAndRedaction(t *testing.T) {
 	base, _ := url.Parse("https://fixture.example.com/page")
 	long := "https://fixture.example.com/" + strings.Repeat("a", 2047)

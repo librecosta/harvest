@@ -73,3 +73,15 @@ func (a *api) syncOwnInventory(c fiber.Ctx) error {
 	}
 	return reply(c, 204, nil, err)
 }
+
+func (a *api) eventHistory(c fiber.Ctx) error {
+	owner, err := a.resultSource(c)
+	if err != nil {
+		return reply(c, 0, nil, err)
+	}
+	if c.Params("provider") != "steam" || c.Query("source") == "" {
+		return reply(c, 0, nil, errInput)
+	}
+	status, err := a.collection.EventHistory(c.Context(), owner, c.Query("source"))
+	return reply(c, 200, status, err)
+}

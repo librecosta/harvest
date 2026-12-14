@@ -36,6 +36,10 @@ func TestSteamAssetsRequestAttestation(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(bytes.NewReader([]byte(`{"response":{"store_items":[]}}`))), Request: r}, nil
 	}))
+	u, err := url.Parse(want)
+	if err != nil || !strings.Contains(u.Query().Get("input_json"), `"include_assets":true,"include_supported_languages":true`) {
+		t.Fatal("missing flags")
+	}
 	if calls != 1 || result.Code != "steam_unavailable" {
 		t.Fatalf("unexpected GetItems Request result %d %s", calls, result.Code)
 	}
@@ -67,7 +71,7 @@ func assetsResponse(t *testing.T, task SourceRequest, status int, body string) R
 
 func TestSteamAssetsSourceStates(t *testing.T) {
 	const id = `"item_type":0,"id":440,"appid":440,"success":1`
-	empty := storeBrowseFixture(id, `"assets":{}`)
+	empty := storeBrowseFixture(id, `"assets":{},`+browseLanguagesFixture)
 	large := empty + strings.Repeat(" ", steamBrowseMaxBytes-len(empty))
 	for _, tc := range []struct {
 		label, body, code, state string
@@ -80,8 +84,8 @@ func TestSteamAssetsSourceStates(t *testing.T) {
 		{"null assets", storeBrowseFixture(id, `"assets":null`), "source_incomplete", "invalid", 200},
 		{"unknown asset", storeBrowseFixture(id, `"assets":{"new_slot":"image.png"}`), "source_incomplete", "invalid", 200},
 		{"unsafe asset", storeBrowseFixture(id, `"assets":{"header":"https://example.test/steam/apps/440/image.png"}`), "source_invalid", "invalid", 200},
-		{"fallback id", storeBrowseFixture(`"item_type":0,"id":440,"success":1`, `"assets":{}`), "", "confirmed_empty", 200},
-		{"appid only", storeBrowseFixture(`"item_type":0,"appid":440,"success":1`, `"assets":{}`), "", "confirmed_empty", 200},
+		{"fallback id", storeBrowseFixture(`"item_type":0,"id":440,"success":1`, `"assets":{},`+browseLanguagesFixture), "", "confirmed_empty", 200},
+		{"appid only", storeBrowseFixture(`"item_type":0,"appid":440,"success":1`, `"assets":{},`+browseLanguagesFixture), "", "confirmed_empty", 200},
 		{"id conflict", storeBrowseFixture(`"item_type":0,"appid":440,"id":441,"success":1`, `"assets":{}`), "source_invalid", "invalid", 200},
 		{"package", storeBrowseFixture(`"item_type":1,"id":440,"success":1`, `"assets":{}`), "source_invalid", "invalid", 200},
 		{"missing type", storeBrowseFixture(`"id":440,"success":1`, `"assets":{}`), "source_invalid", "invalid", 200},
@@ -100,7 +104,7 @@ func TestSteamAssetsSourceStates(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			task := assetsTask()
 			res := assetsResponse(t, task, tc.status, tc.body)
-			if len(res.Sections) != 1 || res.Code != tc.code || res.Sections[0].State != tc.state {
+			if len(res.Sections) != 2 || res.Code != tc.code || res.Sections[0].State != tc.state {
 				t.Fatalf("unexpected diagnostic: %s/%s %+v", res.State, res.Code, res.Sections)
 			}
 			if tc.state == "confirmed_empty" && (res.State != "succeeded" || res.Sections[0].Evidence != steamAssetsEmpty) {
@@ -295,5 +299,41 @@ func TestSteamAssetsExactEncodedSegmentLimit(t *testing.T) {
 	}
 	if _, _, err := normalizeSteamAssets(task, SectionScope{Kind: bounded.Kind, Dimensions: bounded.Dimensions}, bounded.State, bounded.Data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+const browseLanguagesFixture = `"supported_languages":[{"elanguage":6,"eadditionallanguage":-1,"supported":true,"subtitles":true,"full_audio":false}]`
+
+func TestStoreBrowseIndependentSections(t *testing.T) {
+	task := assetsTask()
+	run := func(fields string) Result {
+		t.Helper()
+		res := assetsResponse(t, task, 200, storeBrowseFixture(`"item_type":0,"id":440,"success":1`, fields))
+		normalized, err := normalize(steamAssetsOperation(), task, res)
+		if err != nil || len(normalized.Sections) != 2 {
+			t.Fatalf("invalid result: %+v %v", res, err)
+		}
+		return normalized
+	}
+	for _, fields := range []string{`"assets":[]`, `"assets":null`} {
+		res := run(fields + "," + browseLanguagesFixture)
+		if res.State != "partial" || res.Sections[1].Kind != "languages" || res.Sections[1].State != "present" {
+			t.Fatalf("lost languages: %+v", res)
+		}
+	}
+	for _, rows := range []string{`[]`, `{}`, `[{"elanguage":0,"supported":true}]`, `[{"elanguage":0,"eadditionallanguage":0,"supported":true,"full_audio":false,"subtitles":false}]`} {
+		res := run(`"assets":{},"supported_languages":` + rows)
+		if res.State != "partial" || res.Sections[0].State != "confirmed_empty" || res.Sections[1].State != "invalid" {
+			t.Fatalf("invalid languages affected assets: %+v", res)
+		}
+	}
+	const ja = `{"elanguage":10,"supported":false,"full_audio":true,"subtitles":false}`
+	const ca = `{"eadditionallanguage":10,"supported":true,"full_audio":false,"subtitles":true}`
+	table := func(a, b string) Section {
+		return run(`"assets":{},"supported_languages":[` + a + "," + b + "]").Sections[1]
+	}
+	first := table(ja, ca)
+	if first.State != "present" || first.SemanticHash != table(ca, ja).SemanticHash || first.SemanticHash == table(strings.Replace(ja, "false", "true", 1), ca).SemanticHash || table(ja, ja).State != "invalid" {
+		t.Fatal("order, identity or support changed incorrectly")
 	}
 }

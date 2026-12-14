@@ -31,8 +31,11 @@ func steamAssetsOperation() Operation {
 		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamAPI},
 			FixedPath: steamBrowsePath, MaxRequests: 1, MaxBodyBytes: steamBrowseMaxBytes, ContentTypes: []string{"application/json", "text/json"}},
 		Policy: &ResultPolicy{MaxDataBytes: steamSegmentBytes,
-			Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "assets")} }, NormalizeScopedData: normalizeSteamAssets,
-			EmptyEvidence: steamAssetsEmpty,
+			Scopes: func(t SourceRequest) []SectionScope {
+				return []SectionScope{steamScope(t, "assets"), steamScope(t, "languages")}
+			},
+			NormalizeScopedData: normalizeSteamBrowse,
+			EmptyEvidence:       steamAssetsEmpty,
 			DiagnosticEvidence: append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect",
 				"steam_unavailable", "upstream_unavailable", "upstream_blocked"),
 		},
@@ -48,7 +51,7 @@ func steamAssetsRequest(appID uint32, raw jsontext.Value) (storebrowseservice.Ge
 	return storebrowseservice.GetItemsRequest{
 		IDs:         []storebrowseservice.StoreItemID{{AppID: appID}},
 		Context:     &storebrowseservice.StoreBrowseContext{CountryCode: p.Country, Language: p.Language},
-		DataRequest: &storebrowseservice.StoreBrowseDataRequest{IncludeAssets: true},
+		DataRequest: &storebrowseservice.StoreBrowseDataRequest{IncludeAssets: true, IncludeSupportedLanguages: true},
 	}, true
 }
 
@@ -68,12 +71,13 @@ func steamAssetsURI(app string, raw jsontext.Value) string {
 }
 
 type steamBrowseItem struct {
-	ItemType *int                      `json:"item_type"`
-	ID       *uint32                   `json:"id"`
-	AppID    *uint32                   `json:"appid"`
-	Success  *int                      `json:"success"`
-	Visible  *bool                     `json:"visible"`
-	Assets   map[string]jsontext.Value `json:"assets"`
+	ItemType  *int           `json:"item_type"`
+	ID        *uint32        `json:"id"`
+	AppID     *uint32        `json:"appid"`
+	Success   *int           `json:"success"`
+	Visible   *bool          `json:"visible"`
+	Assets    jsontext.Value `json:"assets"`
+	Languages jsontext.Value `json:"supported_languages"`
 }
 
 type steamAsset struct {
@@ -95,7 +99,7 @@ type steamAssetSet struct {
 }
 
 func acquireSteamAssets(ctx context.Context, t SourceRequest, network egress.Client) Result {
-	fail := func(code string) Result { return steamFailed(t, code, "assets") }
+	fail := func(code string) Result { return steamFailed(t, code, "assets", "languages") }
 	appID := steamAppID(t)
 	request, ok := steamAssetsRequest(appID, t.Params)
 	if !ok {
@@ -139,16 +143,32 @@ func acquireSteamAssets(ctx context.Context, t SourceRequest, network egress.Cli
 	if item.Success == nil || *item.Success != 1 || item.Visible != nil && !*item.Visible {
 		return fail("steam_unavailable")
 	}
-	if item.Assets == nil {
+	assets := browseAssets(t, item, observedAt)
+	languages := browseLanguages(t, item.Languages, observedAt)
+	code := assets.Evidence
+	if assets.State == "present" || assets.State == "confirmed_empty" {
+		code = languages.Evidence
+	}
+	return steamResult(code, assets, languages)
+}
+
+func browseAssets(t SourceRequest, item steamBrowseItem, observedAt time.Time) Section {
+	fail := func(code string) Section { return steamSegment(t, "assets", code, nil) }
+	appID := steamAppID(t)
+	var fields map[string]jsontext.Value
+	if len(item.Assets) > 0 && json.Unmarshal(item.Assets, &fields) != nil {
+		return fail("source_invalid")
+	}
+	if fields == nil {
 		return fail("source_incomplete")
 	}
-	rows, rejected := projectSteamAssets(appID, t.Scope.Locale, item.Assets, observedAt)
+	rows, rejected := projectSteamAssets(appID, t.Scope.Locale, fields, observedAt)
 	var seg Section
 	switch {
 	case len(rows) != 0:
 		seg = steamSegment(t, "assets", "", nil)
 		seg.State = "present"
-	case len(item.Assets) == 0 && item.Visible != nil && *item.Visible:
+	case len(fields) == 0 && item.Visible != nil && *item.Visible:
 		seg = steamSegment(t, "assets", steamAssetsEmpty, nil)
 		seg.State, seg.Evidence = "confirmed_empty", steamAssetsEmpty
 	case rejected:
@@ -161,7 +181,7 @@ func acquireSteamAssets(ctx context.Context, t SourceRequest, network egress.Cli
 	if wireBytes == 0 {
 		return fail("source_invalid")
 	}
-	return steamResult("", seg)
+	return seg
 }
 
 func steamAssetID(appID uint32, slot, locale, link string) string {

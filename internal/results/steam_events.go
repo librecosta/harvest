@@ -2,6 +2,7 @@ package results
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 
@@ -36,6 +37,12 @@ func recordSteamEvents(ctx context.Context, q *queries.Queries, effect Effect) e
 		}
 		effect.ConditionKey = string(key)
 		effect.Section, effect.Data = eventArticleSection, item.Article
+		if item.Author == "" && item.Language == "0" {
+			effect.Data, err = keepEventAuthor(ctx, q, effect)
+			if err != nil {
+				return err
+			}
+		}
 		if err := record(ctx, q, "steam", effect); err != nil {
 			return err
 		}
@@ -84,4 +91,27 @@ func mergeEventInteractions(previous, current provider.SteamEventInteractions) p
 		current.VotesDown = previous.VotesDown
 	}
 	return current
+}
+
+// Optional News evidence may be absent on a fallback or a later refresh.
+func keepEventAuthor(ctx context.Context, q *queries.Queries, e Effect) ([]byte, error) {
+	old, err := q.GetCurrentResultData(ctx, queries.GetCurrentResultDataParams{Provider: "steam", SourceKey: e.SourceKey, Section: eventArticleSection, ConditionKey: e.ConditionKey})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return e.Data, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var byline struct {
+		Author jsontext.Value `json:"author"`
+	}
+	if err = json.Unmarshal(old, &byline); err != nil || len(byline.Author) == 0 {
+		return e.Data, err
+	}
+	var article map[string]jsontext.Value
+	if err = json.Unmarshal(e.Data, &article); err != nil {
+		return nil, err
+	}
+	article["author"] = byline.Author
+	return json.Marshal(article)
 }

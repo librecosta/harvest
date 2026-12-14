@@ -123,6 +123,12 @@ func (l homepageLinks) apply(out *pageFacts, doc *url.URL) {
 		manifests++
 		return manifests > 1
 	})
+	// Use the same resolved, redacted URL for editorial hints and discovery.
+	for _, hint := range out.AssetCandidates {
+		if hint.Kind == "icon" {
+			out.Icons = append(out.Icons, hint.URL)
+		}
+	}
 }
 
 func feedType(s string) bool { return s == "application/rss+xml" || s == "application/atom+xml" }

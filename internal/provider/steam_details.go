@@ -282,6 +282,9 @@ func normalizeSteamDetails(t SourceRequest, scope SectionScope, state string, da
 	case "price":
 		v, err := ResultObject[steamPrice](data)
 		valid := err == nil && state == "present" && v.steamSource == source
+		if t.Kind == "steam.price" {
+			valid = valid && v.Amounts != nil && v.Amounts.Currency == "HKD"
+		}
 		if v.State == "free" {
 			valid = valid && v.Amounts == nil
 		} else {
@@ -294,4 +297,40 @@ func normalizeSteamDetails(t SourceRequest, scope SectionScope, state string, da
 	default:
 		return nil, nil, errors.New("unknown Steam details section")
 	}
+}
+
+// Filtered AppDetails omits steam_appid. Only a single exact outer key
+// identifies the requested game. Missing prices say nothing about ownership.
+func acquireSteamPrice(ctx context.Context, t SourceRequest, network egress.Client) Result {
+	sdk, err := newSteamClient(ctx, network, steamStorefrontBodyBytes)
+	if err != nil {
+		return steamFailed(t, "policy_denied", "price")
+	}
+	defer sdk.Close()
+	p, _ := Object[steamDetailsParams](t.Params)
+	raw, err := sdk.Web.Storefront.GetAppDetailsRaw(ctx, steamAppID(t), &storefront.GetAppDetailsOptions{
+		CountryCode: p.Country, Language: p.Language, Filters: []string{"price_overview"}})
+	if err != nil {
+		return steamFailed(t, steamError(err), "price")
+	}
+	var rows map[string]steamStorePresence
+	if json.Unmarshal(raw, &rows) != nil || len(rows) != 1 {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	row, ok := rows[t.ExternalKey]
+	if !ok || row.Data.AppID != 0 && row.Data.AppID != steamAppID(t) {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	if !row.Success || len(row.Data.Price) == 0 || string(row.Data.Price) == "null" {
+		return steamFailed(t, "price_unavailable", "price")
+	}
+	var amounts steamAmounts
+	if json.Unmarshal(row.Data.Price, &amounts) != nil || !validSteamAmounts(&amounts) || amounts.Currency != "HKD" {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	state := "priced"
+	if *amounts.Final == 0 {
+		state = "zero_price"
+	}
+	return steamResult("", steamSegment(t, "price", "", steamPrice{steamSource: steamProvenance(t), State: state, Amounts: &amounts}))
 }
