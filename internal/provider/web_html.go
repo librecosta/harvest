@@ -95,7 +95,6 @@ func parsePagePrefix(body []byte, contentType string, base *url.URL, signals web
 			return pageEvidence{}, errors.New("HTML could not be interpreted")
 		}
 		hints.apply(&out, base)
-		out.Icons = sortedUnique(out.Icons)
 		out.Technology = identify(signals)
 		scope := ""
 		if !complete {
@@ -327,10 +326,6 @@ func pageLink(out *pageFacts, base *url.URL, attrs map[string]string) {
 		case "manifest":
 			if out.Manifest == "" {
 				out.Manifest = pageURL(base, attrs["href"])
-			}
-		case "icon", "apple-touch-icon", "mask-icon":
-			if icon := pageURL(base, attrs["href"]); icon != "" && len(out.Icons) < 4 && !slices.Contains(out.Icons, icon) {
-				out.Icons = append(out.Icons, icon)
 			}
 		}
 	}
