@@ -44,6 +44,7 @@ compatible reusable evidence.
 | Kind | Upstream evidence |
 | --- | --- |
 | Steam Details | AppDetails yields presence, rich descriptions, market price, screenshots and movie variants in one acquisition. |
+| Steam Price | HK only. Filter AppDetails to `price_overview` and accept an exact AppID and valid HKD quote. Missing fields do not imply a free game. |
 | Steam Assets | StoreBrowse artwork and structured language support in one request. |
 | Steam Events | Localized Store Events articles and interactions keyed by announcement GID. Articles carry the Steam source URL resolved using the Store event ID or the Community announcement ID. Steam News supplements attribution for matching announcements. |
 | Steam Players | Steam Web API current players. Each live hourly slot stands on its own, including a reported zero. |
