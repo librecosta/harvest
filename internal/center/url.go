@@ -48,6 +48,7 @@ func (a *api) register(app *fiber.App, ready func(context.Context) bool) {
 	app.Post(protocol.ResultsPath, worker, a.submit)
 
 	product := app.Group("/internal/v2/product", authenticate(a.products))
+	product.Get("/:provider/event-history", a.eventHistory)
 	product.Post("/:provider/collection-requests", a.createCollectionRequest)
 	product.Get("/:provider/collection-requests/:id", a.getCollectionRequest)
 	product.Get("/:provider/collection-requests/:id/prefill", a.collectionPrefill)

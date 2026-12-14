@@ -152,7 +152,15 @@ func insertWork(ctx context.Context, q *queries.Queries, run queries.HarvestV2Co
 	items := make([]string, 0, batchSize)
 	for _, key := range keys {
 		for _, scope := range scopes {
-			input, err := json.Marshal(workInput{ID: uuid.NewV7(), SourceKey: key, ScopeKey: scope.key(), Scope: scope})
+			id := uuid.NewV7()
+			if scope.Window.History {
+				window, err := beginEventHistory(ctx, q, key, scope.Language, id)
+				if err != nil {
+					return err
+				}
+				scope.Window = window
+			}
+			input, err := json.Marshal(workInput{ID: id, SourceKey: key, ScopeKey: scope.key(), Scope: scope})
 			if err != nil {
 				return err
 			}

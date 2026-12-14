@@ -156,6 +156,15 @@ func (s *Service) submit(ctx context.Context, worker, trustedRegion, trustedGrou
 		if err := results.Record(ctx, tx, row.Provider, effects); err != nil {
 			return err
 		}
+		if row.Kind == provider.SteamEvents && workState != "pending" {
+			problem, err := advanceEvents(ctx, q, row, scope, validated)
+			if err != nil {
+				return err
+			}
+			if problem != "" {
+				workState, reason = "partial", &problem
+			}
+		}
 		count, err := q.CompleteCollectionWork(ctx, queries.CompleteCollectionWorkParams{ID: token.ID, LeaseID: token.LeaseID,
 			LeaseOwner: worker, LeaseGeneration: token.LeaseGeneration, NextState: workState, Reason: reason,
 			Attempts: attempts, RetrySeconds: retrySeconds})

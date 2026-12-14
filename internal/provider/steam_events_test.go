@@ -20,7 +20,7 @@ func TestSteamEventsSDKAndProjection(t *testing.T) {
 	res := acquireSteamEvents(t.Context(), task, browseTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.Host == "api.steampowered.com" {
-			if r.URL.RequestURI() != steamAnnouncementNewsURI("730") {
+			if r.URL.RequestURI() != (EventWindow{}).newsURI("730") {
 				t.Fatalf("unexpected announcement request %s", r.URL)
 			}
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
@@ -47,20 +47,20 @@ func TestSteamEventsSDKAndProjection(t *testing.T) {
 
 func TestSteamEventsPageQuarantine(t *testing.T) {
 	mixed := strings.Replace(eventsExample, `"appid":730`, `"appid":440`, 1)
-	page, verified, _ := readSteamEventPage([]byte(mixed), 730, "en")
+	page, verified, _ := readSteamEventPage([]byte(mixed), 730, "en", RecentEvents)
 	if verified || len(page.Events) != 1 || len(page.Diagnostics) != 1 || page.Diagnostics[0].Code != "identity_invalid" {
 		t.Fatalf("foreign app was not isolated: %+v", page)
 	}
 	long := strings.Replace(eventsExample, "[b]Full[/b]", strings.Repeat("x", steamEventsBodyBytes+1), 1)
-	page, verified, _ = readSteamEventPage([]byte(long), 730, "en")
+	page, verified, _ = readSteamEventPage([]byte(long), 730, "en", RecentEvents)
 	if verified || !page.Truncated || len(page.Events) != 1 || page.Diagnostics[0].Code != "field_budget" {
 		t.Fatalf("long article did not preserve good sibling: %+v", page.Diagnostics)
 	}
-	page, verified, code := readSteamEventPage([]byte(`{"success":1,"events":[]}`), 730, "en")
+	page, verified, code := readSteamEventPage([]byte(`{"success":1,"events":[]}`), 730, "en", RecentEvents)
 	if verified || code != "" || len(page.Events) != 0 || len(page.Diagnostics) != 0 {
 		t.Fatal("explicit empty page was not distinguished")
 	}
-	_, _, code = readSteamEventPage([]byte(`{"success":0,"events":[]}`), 730, "en")
+	_, _, code = readSteamEventPage([]byte(`{"success":0,"events":[]}`), 730, "en", RecentEvents)
 	if code != "steam_unavailable" {
 		t.Fatalf("failed source was confused with empty: %s", code)
 	}
@@ -99,7 +99,7 @@ func TestSteamEventRecordIdentityAndLongArticles(t *testing.T) {
 	project := func(input, language string) []SteamEventRecord {
 		t.Helper()
 		task.Scope.Locale = language
-		page, verified, reason := readSteamEventPage([]byte(input), 730, language)
+		page, verified, reason := readSteamEventPage([]byte(input), 730, language, RecentEvents)
 		if !verified || reason != "" || len(page.Events) != 2 || page.Truncated {
 			t.Fatalf("lost one locale variant for the same article: %t %q (%d records)", verified, reason, len(page.Events))
 		}
@@ -134,7 +134,7 @@ func TestSteamLegacyAnnouncement(t *testing.T) {
 		{"gid":0,"appid":434000,"event_type":28,"published":true,"announcement_body":{"gid":"100","event_gid":"0","headline":"News","body":"Valid article","language":0}},
 		{"gid":0,"appid":434000,"event_type":28,"published":false,"announcement_body":{"gid":"101","event_gid":"0","headline":"Another news item","body":"Another valid article","language":0}}
 	]}`)
-	page, complete, code := readSteamEventPage(raw, 434000, "en")
+	page, complete, code := readSteamEventPage(raw, 434000, "en", RecentEvents)
 	if !complete || code != "" || len(page.Events) != 2 || page.Events[0].EventGID != "0" || page.Events[1].EventGID != "0" ||
 		page.Events[0].Published == nil || !*page.Events[0].Published || page.Events[1].Published == nil || *page.Events[1].Published {
 		t.Fatalf("legacy announcement lost its identity or published state: %+v", page)
@@ -150,5 +150,49 @@ func TestSteamLegacyAnnouncement(t *testing.T) {
 	records, err := SteamEventRecords("434000", data)
 	if err != nil || len(records) != 2 || records[0].AnnouncementGID != "100" || records[1].AnnouncementGID != "101" {
 		t.Fatalf("legacy announcements did not produce distinct articles: %v", err)
+	}
+}
+
+func TestEventWindowAndAttributionBudget(t *testing.T) {
+	const anchor = "9007199254740994"
+	req := Request{Provider: "steam", Key: "730", Kind: SteamEvents, Scope: Conditions{Language: "schinese", Window: EventWindow{History: true, Anchor: anchor, Count: 15, EndDate: 1795474928}}}
+	for _, tc := range []struct {
+		body string
+		news bool
+	}{
+		{strings.Replace(eventsExample, `"language":6`, `"language":0`, 1), true},
+		{strings.ReplaceAll(eventsExample, `"language":0`, `"language":6`), false},
+		{strings.Split(eventsExample, `},{"appid"`)[0] + `}]}`, false},
+	} {
+		calls := 0
+		result, err := Collect(t.Context(), req, browseTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			expected := "/events/ajaxgetadjacentpartnerevents?appid=730&count_after=15&count_before=0&gidannouncement=" + anchor + "&lang_list=6_0"
+			body := tc.body
+			if calls == 2 {
+				expected = "/ISteamNews/GetNewsForApp/v2/?appid=730&count=32&enddate=1795474928&feeds=steam_community_announcements&maxlength=1"
+				body = `{"appnews":{"appid":730,"newsitems":[]}}`
+			}
+			if r.URL.RequestURI() != expected {
+				t.Errorf("URI %s", r.URL.RequestURI())
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}))
+		if err != nil || result.State != "succeeded" || calls > 2 || (calls == 2) != tc.news {
+			t.Fatalf("calls=%d state=%s err=%v", calls, result.State, err)
+		}
+	}
+}
+
+func TestEventResponseBudget(t *testing.T) {
+	request := Request{Provider: "steam", Kind: SteamEvents, Key: "730", Scope: Conditions{Language: "english", Window: EventWindow{History: true, Count: EventPageSize}}}
+	result, err := Collect(t.Context(), request, browseTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.RequestURI() != "/events/ajaxgetadjacentpartnerevents?appid=730&count_after=16&count_before=0&lang_list=0" {
+			t.Fatal(r.URL.RequestURI())
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, ContentLength: steamStorefrontBodyBytes + 1, Body: http.NoBody, Request: r}, nil
+	}))
+	if err != nil || result.State != "failed" || result.Code != "source_incomplete" {
+		t.Fatalf("budget not distinguishable: %s %s %v", result.State, result.Code, err)
 	}
 }

@@ -40,13 +40,18 @@ type steamSource struct {
 func steamOperations() []Operation {
 	diagnostics := append(slices.Clone(webDiagnostics), "source_invalid", "source_incomplete", "source_redirect",
 		"upstream_unavailable", "upstream_blocked", "steam_unavailable", "price_unavailable", "price_unreleased", "media_unavailable")
+	storeNetwork := &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
+		FixedPath: steamDetailsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
+		ContentTypes: []string{"application/json", "text/json", "text/javascript"}}
 	return []Operation{
+		{Kind: "steam.price", Class: SteamStorefront, NormalizeSource: steamApp,
+			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamPrice, Network: storeNetwork,
+			Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "price")} },
+				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, DiagnosticEvidence: diagnostics}},
 		{
 			Kind: "steam.details", Class: SteamStorefront, NormalizeSource: steamApp,
 			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamDetails,
-			Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
-				FixedPath: steamDetailsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
-				ContentTypes: []string{"application/json", "text/json", "text/javascript"}},
+			Network: storeNetwork,
 			Policy: &ResultPolicy{
 				Scopes: func(t SourceRequest) []SectionScope {
 					return []SectionScope{steamScope(t, "details"), steamScope(t, "price"), steamScope(t, "media"), steamScope(t, "rich_details")}
@@ -104,7 +109,7 @@ func NormalizeSteamScope(capability string, data jsontext.Value, scope Scope) (S
 		if p.Language == "schinese" {
 			scope.Locale = "zh-cn"
 		}
-	} else if capability == "steam.details" || capability == SteamAssets {
+	} else if capability == "steam.price" || capability == "steam.details" || capability == SteamAssets {
 		v, err := Object[steamDetailsParams](data)
 		if err != nil || scope.Locale != "" && steamLanguage(scope.Locale) != v.Language ||
 			scope.Region != "" && !strings.EqualFold(scope.Region, v.Country) {
@@ -131,12 +136,18 @@ func SteamRequestURI(capability, app string, params jsontext.Value) string {
 		return steamAssetsURI(app, params)
 	case SteamEvents:
 		return steamEventsURI(app, params)
-	case "steam.details":
+	case "steam.details", "steam.price":
 		p, err := Object[steamDetailsParams](params)
 		if err != nil || steamLanguage(p.Language) != p.Language || p.Language == "" || !slices.Contains([]string{"CN", "US", "HK"}, p.Country) {
 			return ""
 		}
 		query = url.Values{"appids": {app}, "cc": {p.Country}, "l": {p.Language}}
+		if capability == "steam.price" {
+			if p.Country != "HK" || p.Language != "schinese" {
+				return ""
+			}
+			query.Set("filters", "price_overview")
+		}
 		return steamDetailsPath + "?" + query.Encode()
 	case "steam.players":
 		return steamPlayersPath + "?" + query.Encode()
@@ -151,7 +162,7 @@ func steamAppID(t SourceRequest) uint32 {
 
 func steamProvenance(t SourceRequest) steamSource {
 	switch t.Kind {
-	case "steam.details":
+	case "steam.details", "steam.price":
 		return steamSource{steamAppID(t), "observed_storefront", steamStore + steamDetailsPath}
 	default:
 		return steamSource{steamAppID(t), "official_api", steamAPI + steamPlayersPath}

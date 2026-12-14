@@ -21,3 +21,23 @@ Refresh cannot create a second Players sample for the same real hour.
 Separate result reads are under `/internal/v2/results/:provider`, its
 `/snapshot` and `/content` endpoints. Authoritative routes and DTOs live in
 `internal/center/url.go`, `internal/collection` and `internal/results`.
+
+## Steam coverage
+
+For a manual request containing `steam.events`, set `history: true` to start or
+resume English and Simplified Chinese history. Each page uses one Work item
+and a Store request. English articles may use one additional official-feed
+request for attribution. Work counts grow as pages arrive. Read
+`GET /internal/v2/product/steam/event-history?source=<AppID>` with the same
+product credential for per-language coverage. Only members are visible.
+
+Each completed page commits its articles, counters and continuation together.
+An anchor-only page ends the historical walk. A final recent pass catches
+arrivals since page one. Ordinary refreshes start with four events and
+follow a gap to the last confirmed head for a covered source. An interrupted
+backfill keeps its checkpoint. Repeat the manual history request to resume it.
+An invalid anchor or cycle requires a fresh walk.
+
+Configure a separate `steam.price` plan with `schinese`, `HK` and `INTL`
+on the same schedule as `steam.details`. It emits only the filtered HKD
+price. Keep CN and US quotes in their existing details requests.

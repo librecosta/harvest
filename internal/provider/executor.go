@@ -72,7 +72,8 @@ func (e *Executor) execute(ctx context.Context, op Operation, task SourceRequest
 	if op.Network.Steam {
 		target.SteamURI = SteamRequestURI(op.Kind, task.ExternalKey, task.Params)
 		if op.Kind == SteamEvents {
-			target.SteamSupplementURI = steamAnnouncementNewsURI(task.ExternalKey)
+			p, _ := Object[steamEventsParams](task.Params)
+			target.SteamSupplementURI = p.newsURI(task.ExternalKey)
 		}
 	}
 	admit := func(ctx context.Context, req egress.Request) (egress.Admission, error) {

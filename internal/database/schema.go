@@ -34,13 +34,14 @@ func checkTarget(ctx context.Context, pool *pgxpool.Pool) error {
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var version int64
 	var applied, tablesPresent bool
-	const expected = 4
+	const expected = 5
 	err := pool.QueryRow(ctx, `SELECT version_id, is_applied,
 		pg_catalog.to_regclass('harvest_v2.product_sources') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.source_members') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.collection_plans') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.collection_runs') IS NOT NULL
-		AND pg_catalog.to_regclass('harvest_v2.collection_requests') IS NOT NULL
+		AND pg_catalog.to_regclass('harvest_v2.steam_event_progress') IS NOT NULL
+ AND pg_catalog.to_regclass('harvest_v2.collection_requests') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.collection_request_runs') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.run_items') IS NOT NULL
 		AND pg_catalog.to_regclass('harvest_v2.result_heads') IS NOT NULL

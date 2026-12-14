@@ -25,17 +25,42 @@ const (
 	steamEventsPath      = "/events/ajaxgetadjacentpartnerevents"
 	steamEventsDataBytes = 480 << 10
 	steamEventsBodyBytes = 128 << 10
-	steamEventsCount     = 4
+	RecentEvents         = 4
+	EventPageSize        = 16
 	steamEventsEmpty     = "empty_events"
 )
 
+// EventWindow is frozen by Center. A zero window is the regular recent request.
+type EventWindow struct {
+	History bool   `json:"history,omitzero"`
+	Anchor  string `json:"anchor,omitempty"`
+	Count   int    `json:"count,omitzero"`
+	EndDate int64  `json:"enddate,omitzero"`
+}
+
+func (w EventWindow) Limit() int {
+	if w.Count == 0 {
+		return RecentEvents
+	}
+	if w.Anchor != "" {
+		return w.Count + 1
+	}
+	return w.Count
+}
+
 type steamEventsParams struct {
+	EventWindow
 	Language string `json:"language"`
 }
 
 func normalizeSteamEventsParams(raw jsontext.Value) (jsontext.Value, error) {
 	p, err := Object[steamEventsParams](raw)
 	p.Language = steamLanguage(p.Language)
+	if p.Count < 0 || p.Count > EventPageSize || p.Limit() > EventPageSize ||
+		p.EndDate < 0 || p.EndDate > 4102444801 || p.Anchor == "" && p.EndDate != 0 ||
+		p.Anchor != "" && (!steamEventID(p.Anchor) || p.Count == 0) {
+		return nil, ErrRequest
+	}
 	if err != nil || p.Language == "" {
 		return nil, errors.New("invalid Store Events language")
 	}
@@ -44,7 +69,13 @@ func normalizeSteamEventsParams(raw jsontext.Value) (jsontext.Value, error) {
 
 func steamEventsOptions(raw jsontext.Value) (storefront.GetAdjacentPartnerEventsOptions, bool) {
 	p, err := Object[steamEventsParams](raw)
-	options := storefront.GetAdjacentPartnerEventsOptions{CountBefore: 1, CountAfter: steamEventsCount, LanguageList: "0"}
+	options := storefront.GetAdjacentPartnerEventsOptions{CountBefore: 1, CountAfter: RecentEvents, LanguageList: "0"}
+	if p.Count > 0 {
+		options.CountBefore, options.CountBeforeSet, options.CountAfter = 0, true, p.Count
+		if p.Anchor != "" {
+			options.AnnouncementGID, _ = strconv.ParseUint(p.Anchor, 10, 64)
+		}
+	}
 	switch p.Language {
 	case "english":
 	case "schinese":
@@ -60,16 +91,34 @@ func steamEventsURI(app string, raw jsontext.Value) string {
 	if !ok {
 		return ""
 	}
-	return steamEventsPath + "?" + (url.Values{
+	query := url.Values{
 		"appid": {app}, "count_before": {strconv.Itoa(options.CountBefore)},
 		"count_after": {strconv.Itoa(options.CountAfter)}, "lang_list": {options.LanguageList},
-	}).Encode()
+	}
+	if options.AnnouncementGID != 0 {
+		query.Set("gidannouncement", strconv.FormatUint(options.AnnouncementGID, 10))
+	}
+	return steamEventsPath + "?" + query.Encode()
 }
 
-func steamAnnouncementNewsURI(app string) string {
-	return steamNewsPath + "?" + (url.Values{
-		"appid": {app}, "count": {strconv.Itoa(steamNewsCount)}, "feeds": {steamNewsFeed}, "maxlength": {"1"},
-	}).Encode()
+func (w EventWindow) news() *steamnews.GetNewsForAppOptions {
+	opts := &steamnews.GetNewsForAppOptions{Count: steamNewsCount, MaxLength: 1, Feeds: []string{steamNewsFeed}}
+	if w.Count != 0 {
+		opts.Count = 32
+	}
+	if w.EndDate > 0 {
+		opts.EndDate = time.Unix(w.EndDate, 0)
+	}
+	return opts
+}
+
+func (w EventWindow) newsURI(app string) string {
+	opts := w.news()
+	q := url.Values{"appid": {app}, "count": {strconv.Itoa(int(opts.Count))}, "feeds": {steamNewsFeed}, "maxlength": {"1"}}
+	if w.EndDate > 0 {
+		q.Set("enddate", strconv.FormatInt(w.EndDate, 10))
+	}
+	return steamNewsPath + "?" + q.Encode()
 }
 
 func steamEventsOperation() Operation {
@@ -179,6 +228,7 @@ type SteamEventInteractions struct {
 }
 
 type SteamEventRecord struct {
+	Author          string
 	AnnouncementGID string
 	Language        string
 	Article         jsontext.Value
@@ -191,12 +241,12 @@ type SteamEventRecord struct {
 func SteamEventRecords(app string, raw jsontext.Value) ([]SteamEventRecord, error) {
 	page, err := ResultObject[steamEventPage](raw)
 	if err != nil || len(raw) > steamEventsDataBytes || strconv.FormatUint(uint64(page.AppID), 10) != app ||
-		len(page.Events) > steamEventsCount+1 {
+		len(page.Events) > EventPageSize {
 		return nil, errors.New("invalid Store Events page")
 	}
 	records := make([]SteamEventRecord, 0, len(page.Events))
 	for _, item := range page.Events {
-		record := SteamEventRecord{AnnouncementGID: item.AnnouncementGID, Language: steamEventLanguage(item.Language),
+		record := SteamEventRecord{Author: item.Author, AnnouncementGID: item.AnnouncementGID, Language: steamEventLanguage(item.Language),
 			Interactions: SteamEventInteractions{item.Comments, item.VotesUp, item.VotesDown}}
 		item.LanguageState, item.Comments, item.VotesUp, item.VotesDown = "", nil, nil, nil
 		item.Tags = sortedUnique(slices.Clone(item.Tags))
@@ -239,7 +289,7 @@ func firstKnown[T any](a, b *T) *T {
 	return b
 }
 
-func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage, bool, string) {
+func readSteamEventPage(raw []byte, appID uint32, locale string, limit int) (steamEventPage, bool, string) {
 	page := steamEventPage{AppID: appID, RequestedLocale: locale, Events: []steamEvent{}}
 	var e struct {
 		Success *int              `json:"success"`
@@ -251,10 +301,10 @@ func readSteamEventPage(raw []byte, appID uint32, locale string) (steamEventPage
 	if e.Success == nil || *e.Success != 1 || e.Events == nil {
 		return page, false, "steam_unavailable"
 	}
-	verified := len(*e.Events) > 0 && len(*e.Events) <= steamEventsCount+1
+	verified := len(*e.Events) > 0 && len(*e.Events) <= limit
 	seen := make(map[string]bool)
 	for i, data := range *e.Events {
-		if i == steamEventsCount+1 {
+		if i == limit {
 			page.Diagnostics = append(page.Diagnostics, steamEventsDiagnostic{Code: "event_limit"})
 			page.Truncated = true
 			break
@@ -394,19 +444,20 @@ func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Cli
 		return steamFailed(t, steamError(err), "events")
 	}
 	observedAt := time.Now().UTC()
-	page, verified, code := readSteamEventPage(raw, app, t.Scope.Locale)
+	p, _ := Object[steamEventsParams](t.Params)
+	page, verified, code := readSteamEventPage(raw, app, t.Scope.Locale, p.Limit())
 	if code != "" {
 		return steamFailed(t, code, "events")
 	}
-	if slices.ContainsFunc(page.Events, func(event steamEvent) bool { return event.Post != nil && *event.Post > 0 }) {
+	if slices.ContainsFunc(page.Events, func(event steamEvent) bool {
+		return event.AnnouncementGID != p.Anchor && event.Language != nil && *event.Language == 0 && event.Post != nil && *event.Post > 0
+	}) {
 		// Attribution is optional. Retain Events when Steam News is unavailable or its coverage differs.
-		news, err := sdk.API.SteamNews.GetNewsForApp(ctx, app, &steamnews.GetNewsForAppOptions{
-			Count: steamNewsCount, MaxLength: 1, Feeds: []string{steamNewsFeed},
-		})
+		news, err := sdk.API.SteamNews.GetNewsForApp(ctx, app, p.news())
 		if err == nil && news.AppNews.AppID == app {
 			for i := range page.Events {
 				event := &page.Events[i]
-				if event.Post != nil {
+				if event.Post != nil && event.Language != nil && *event.Language == 0 {
 					author := news.AppNews.AnnouncementAuthor(event.Headline, *event.Post)
 					if len(author) <= 256 && !strings.ContainsRune(author, 0) {
 						event.Author = author
@@ -417,6 +468,9 @@ func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Cli
 	}
 	state, reason := "present", ""
 	if len(page.Events) == 0 {
+		if page.Truncated {
+			return steamFailed(t, "source_incomplete", "events")
+		}
 		if !verified && len(page.Diagnostics) != 0 {
 			return steamFailed(t, "source_invalid", "events")
 		}
@@ -428,9 +482,11 @@ func acquireSteamEvents(ctx context.Context, t SourceRequest, network egress.Cli
 }
 
 func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw jsontext.Value) (jsontext.Value, jsontext.Value, error) {
+	p, _ := Object[steamEventsParams](t.Params)
+	limit := p.Limit()
 	page, err := ResultObject[steamEventPage](raw)
 	if err != nil || len(raw) > steamEventsDataBytes || page.AppID != steamAppID(t) || page.RequestedLocale != t.Scope.Locale ||
-		len(page.Events) > steamEventsCount+1 || len(page.Diagnostics) > steamEventsCount+2 ||
+		len(page.Events) > limit || len(page.Diagnostics) > limit+1 ||
 		page.Events == nil || state == "confirmed_empty" && (len(page.Events) != 0 || len(page.Diagnostics) != 0 || page.Truncated) ||
 		state == "present" && len(page.Events) == 0 {
 		return nil, nil, errors.New("invalid Store Events page")
@@ -438,7 +494,7 @@ func normalizeSteamEvents(t SourceRequest, scope SectionScope, state string, raw
 	seen := make(map[string]bool)
 	for _, item := range page.Events {
 		key := steamEventKey(item)
-		if !validSteamNumericID(item.EventGID, true) || !steamEventID(item.AnnouncementGID) || seen[key] ||
+		if !validSteamNumericID(item.EventGID, true) || !steamEventID(item.AnnouncementGID) || seen[key] || len(item.Author) > 256 || strings.ContainsRune(item.Author, 0) ||
 			len(item.Body) == 0 || len(item.Body) > steamEventsBodyBytes ||
 			!item.announcement(page.AppID).MatchesAnnouncementURL(item.URL) {
 			return nil, nil, errors.New("invalid Store Events article")
