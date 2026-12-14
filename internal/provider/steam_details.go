@@ -280,10 +280,14 @@ func normalizeSteamDetails(t SourceRequest, scope SectionScope, state string, da
 	case "rich_details":
 		return normalizeSteamRichDetails(t, state, data)
 	case "price":
+		if t.Kind == "steam.price" && state == "confirmed_empty" {
+			v, err := ResultObject[steamSource](data)
+			return webData(err == nil && v == source, v, nil)
+		}
 		v, err := ResultObject[steamPrice](data)
 		valid := err == nil && state == "present" && v.steamSource == source
 		if t.Kind == "steam.price" {
-			valid = valid && v.Amounts != nil && v.Amounts.Currency == "HKD"
+			valid = valid && v.Amounts != nil && v.Amounts.Currency == SteamPriceCurrency(strings.ToUpper(t.Scope.Region))
 		}
 		if v.State == "free" {
 			valid = valid && v.Amounts == nil
@@ -313,21 +317,54 @@ func acquireSteamPrice(ctx context.Context, t SourceRequest, network egress.Clie
 	if err != nil {
 		return steamFailed(t, steamError(err), "price")
 	}
-	var rows map[string]steamStorePresence
+	var rows map[string]struct {
+		Success *bool          `json:"success"`
+		Data    jsontext.Value `json:"data"`
+	}
 	if json.Unmarshal(raw, &rows) != nil || len(rows) != 1 {
 		return steamFailed(t, "source_invalid", "price")
 	}
 	row, ok := rows[t.ExternalKey]
-	if !ok || row.Data.AppID != 0 && row.Data.AppID != steamAppID(t) {
+	if !ok || row.Success == nil {
 		return steamFailed(t, "source_invalid", "price")
 	}
-	if !row.Success || len(row.Data.Price) == 0 || string(row.Data.Price) == "null" {
+	if !*row.Success {
 		return steamFailed(t, "price_unavailable", "price")
 	}
-	var amounts steamAmounts
-	if json.Unmarshal(row.Data.Price, &amounts) != nil || !validSteamAmounts(&amounts) || amounts.Currency != "HKD" {
+	var data struct {
+		AppID *uint32        `json:"steam_appid"`
+		Price jsontext.Value `json:"price_overview"`
+	}
+	switch row.Data.Kind() {
+	case '[':
+		var items []jsontext.Value
+		if json.Unmarshal(row.Data, &items) != nil || len(items) != 0 {
+			return steamFailed(t, "source_invalid", "price")
+		}
+	case '{':
+		if json.Unmarshal(row.Data, &data) != nil || data.AppID != nil && *data.AppID != steamAppID(t) {
+			return steamFailed(t, "source_invalid", "price")
+		}
+	default:
 		return steamFailed(t, "source_invalid", "price")
 	}
+	if len(data.Price) == 0 {
+		return steamResult("", resultSection(steamScope(t, "price"), "confirmed_empty", "price_unavailable", steamProvenance(t), steamSegmentBytes))
+	}
+	var quote struct {
+		steamAmounts
+		InitialFormatted string `json:"initial_formatted"`
+		FinalFormatted   string `json:"final_formatted"`
+	}
+	if json.Unmarshal(data.Price, &quote) != nil || !validSteamAmounts(&quote.steamAmounts) || quote.Currency != SteamPriceCurrency(p.Country) {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	// Regional USD responses include the USD suffix. The US store also
+	// reports currency=USD, but formats the same request with a bare dollar sign.
+	if quote.Currency == "USD" && !strings.HasSuffix(quote.FinalFormatted, " USD") && !strings.HasSuffix(quote.InitialFormatted, " USD") {
+		return steamFailed(t, "source_invalid", "price")
+	}
+	amounts := quote.steamAmounts
 	state := "priced"
 	if *amounts.Final == 0 {
 		state = "zero_price"

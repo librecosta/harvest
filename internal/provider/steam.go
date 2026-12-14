@@ -45,9 +45,9 @@ func steamOperations() []Operation {
 		ContentTypes: []string{"application/json", "text/json", "text/javascript"}}
 	return []Operation{
 		{Kind: "steam.price", Class: SteamStorefront, NormalizeSource: steamApp,
-			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamPrice, Network: storeNetwork,
+			NormalizeParams: normalizeSteamPriceParams, Execute: acquireSteamPrice, Network: storeNetwork,
 			Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "price")} },
-				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, DiagnosticEvidence: diagnostics}},
+				MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamDetails, EmptyEvidence: "price_unavailable", DiagnosticEvidence: diagnostics}},
 		{
 			Kind: "steam.details", Class: SteamStorefront, NormalizeSource: steamApp,
 			NormalizeParams: normalizeSteamDetailsParams, Execute: acquireSteamDetails,
@@ -86,6 +86,36 @@ func steamLanguage(s string) string {
 		return "schinese"
 	}
 	return ""
+}
+
+// SteamPriceCurrency covers price-only work. CN and US use full AppDetails.
+func SteamPriceCurrency(market string) string {
+	switch market {
+	case "HK":
+		return "HKD"
+	case "TW":
+		return "TWD"
+	case "JP":
+		return "JPY"
+	case "DE":
+		return "EUR"
+	case "BR":
+		return "BRL"
+	case "TR", "AR":
+		return "USD"
+	case "RU":
+		return "RUB"
+	}
+	return ""
+}
+
+func normalizeSteamPriceParams(data jsontext.Value) (jsontext.Value, error) {
+	v, err := Object[steamDetailsParams](data)
+	v.Language, v.Country = steamLanguage(v.Language), strings.ToUpper(strings.TrimSpace(v.Country))
+	if err != nil || v.Language != "schinese" || SteamPriceCurrency(v.Country) == "" {
+		return nil, errors.New("unsupported Steam price conditions")
+	}
+	return json.Marshal(v)
 }
 
 func normalizeSteamDetailsParams(data jsontext.Value) (jsontext.Value, error) {
@@ -138,15 +168,17 @@ func SteamRequestURI(capability, app string, params jsontext.Value) string {
 		return steamEventsURI(app, params)
 	case "steam.details", "steam.price":
 		p, err := Object[steamDetailsParams](params)
-		if err != nil || steamLanguage(p.Language) != p.Language || p.Language == "" || !slices.Contains([]string{"CN", "US", "HK"}, p.Country) {
+		if err != nil || steamLanguage(p.Language) != p.Language || p.Language == "" {
 			return ""
 		}
 		query = url.Values{"appids": {app}, "cc": {p.Country}, "l": {p.Language}}
 		if capability == "steam.price" {
-			if p.Country != "HK" || p.Language != "schinese" {
+			if SteamPriceCurrency(p.Country) == "" || p.Language != "schinese" {
 				return ""
 			}
 			query.Set("filters", "price_overview")
+		} else if !slices.Contains([]string{"CN", "US", "HK"}, p.Country) {
+			return ""
 		}
 		return steamDetailsPath + "?" + query.Encode()
 	case "steam.players":
