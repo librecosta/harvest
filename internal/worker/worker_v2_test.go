@@ -210,6 +210,83 @@ func TestTwoNativeWorkersRetryReceiptsWithoutReplay(t *testing.T) {
 	}
 }
 
+func TestResultDeliveryPreservesAccountingAndFencing(t *testing.T) {
+	now := time.Now().UTC()
+	a := fixtureAssignment(now)
+	sub := protocol.Submission{
+		Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID, Requests: 1, LatencyMillis: 12,
+		RequestStarted: now.Add(-12 * time.Millisecond), RequestFinished: now, RetryAfterSeconds: 30,
+		Result: provider.Result{State: "succeeded", EgressRegion: "cn",
+			Sections: []provider.Section{{Kind: "players", Data: []byte(`{"fixture":"private-payload"}`)}}},
+	}
+	for _, tc := range []struct {
+		name, failure, report string
+		status                int
+		receipt               string
+	}{
+		{"gateway limit", "http_rejected", "result_too_large", 413, ""},
+		{"invalid request", "http_rejected", "result_rejected", 400, ""},
+		{"unprocessable content", "http_rejected", "result_rejected", 422, ""},
+		{"invalid result", "invalid_result", "result_rejected", 200, "invalid"},
+		{"stale lease", "lease_conflict", "", 200, "conflict"},
+		{"unauthorized", "http_rejected", "", 401, ""},
+		{"lost receipt then rejection", "transport", "", 413, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var bodies [][]byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				body, err := io.ReadAll(req.Body)
+				if err != nil || req.URL.Path != protocol.ResultsPath {
+					t.Error("invalid result request")
+				}
+				bodies = append(bodies, body)
+				if tc.failure == "transport" && len(bodies) == 1 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(tc.status)
+				if tc.receipt != "" {
+					_ = json.MarshalWrite(w, protocol.ResultsResponse{Version: protocol.Version,
+						Receipts: []protocol.Acknowledgement{{WorkID: a.Work.ID, Status: tc.receipt}}})
+				}
+			}))
+			var logs bytes.Buffer
+			client := newWorkerClient(config.V2WorkerCenter{URL: server.URL, Token: "fixture-credential"})
+			r := runtime{api: client, boot: uuid.NewV7(), log: slog.New(slog.NewJSONHandler(&logs, nil))}
+			r.submit(t.Context(), a, sub)
+			server.Close()
+			mu.Lock()
+			defer mu.Unlock()
+			want := 1
+			if tc.report != "" || tc.failure == "transport" {
+				want = 2
+			}
+			if len(bodies) != want {
+				t.Fatalf("got %d submissions, want %d", len(bodies), want)
+			}
+			if tc.failure == "transport" && !bytes.Equal(bodies[0], bodies[1]) {
+				t.Fatal("uncertain delivery changed the result")
+			}
+			if tc.report != "" {
+				failed := sub
+				failed.Result = provider.Result{State: "failed", Code: tc.report, EgressRegion: "cn"}
+				expected, err := json.Marshal(protocol.ResultsRequest{Version: protocol.Version, BootID: r.boot, Results: []protocol.Submission{failed}})
+				if err != nil || !bytes.Equal(bodies[1], expected) {
+					t.Fatal("failure report changed the lease, usage or other submission metadata")
+				}
+			}
+			log := logs.String()
+			if !strings.Contains(log, tc.failure) || !strings.Contains(log, a.AllowanceID.String()) ||
+				!strings.Contains(log, a.Work.ID.String()) || !strings.Contains(log, "body_bytes") ||
+				!strings.Contains(log, "http_status") || strings.Contains(log, "private-payload") || strings.Contains(log, client.token) {
+				t.Fatal("missing or unsafe result diagnostics")
+			}
+		})
+	}
+}
+
 func fixtureAssignment(now time.Time) protocol.Assignment {
 	region := "cn"
 	return protocol.Assignment{
