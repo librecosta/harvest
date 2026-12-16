@@ -22,12 +22,24 @@ SELECT scopes FROM harvest_v2.collection_plans WHERE provider = $1 AND kind = $2
 -- name: CollectionRequestMember :one
 SELECT EXISTS (SELECT FROM harvest_v2.source_members WHERE product_source_id = $1 AND canonical_source_key = $2);
 
+-- name: CollectionRequestMembers :many
+SELECT canonical_source_key, initial_version, initial_contract, initial_request_id
+FROM harvest_v2.source_members
+WHERE product_source_id = $1 AND canonical_source_key = ANY(sqlc.arg(keys)::text[])
+ORDER BY canonical_source_key;
+
+-- name: MarkInitialCoverage :exec
+UPDATE harvest_v2.source_members m
+SET initial_version = v.version, initial_contract = sqlc.arg(contract), initial_request_id = sqlc.arg(request_id)
+FROM (SELECT unnest(sqlc.arg(keys)::text[]) AS key, unnest(sqlc.arg(versions)::bigint[]) AS version) v
+WHERE m.product_source_id = sqlc.arg(owner) AND m.canonical_source_key = v.key;
+
 -- name: AddCollectionRequestRun :exec
 INSERT INTO harvest_v2.collection_request_runs (request_id, run_id) VALUES ($1, $2);
 
--- name: AddCollectionRequestSource :exec
+-- name: AddCollectionRequestSources :exec
 INSERT INTO harvest_v2.run_sources (run_id, canonical_source_key, product_source_id)
-VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;
+SELECT sqlc.arg(run_id)::uuid, unnest(sqlc.arg(keys)::text[]), sqlc.arg(owner)::uuid ON CONFLICT DO NOTHING;
 
 -- name: AddSharedWorkOwners :exec
 INSERT INTO harvest_v2.run_sources (run_id, canonical_source_key, product_source_id)

@@ -26,19 +26,19 @@ func (q *Queries) AddCollectionRequestRun(ctx context.Context, arg AddCollection
 	return err
 }
 
-const addCollectionRequestSource = `-- name: AddCollectionRequestSource :exec
+const addCollectionRequestSources = `-- name: AddCollectionRequestSources :exec
 INSERT INTO harvest_v2.run_sources (run_id, canonical_source_key, product_source_id)
-VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+SELECT $1::uuid, unnest($2::text[]), $3::uuid ON CONFLICT DO NOTHING
 `
 
-type AddCollectionRequestSourceParams struct {
-	RunID              uuid.UUID
-	CanonicalSourceKey string
-	ProductSourceID    uuid.UUID
+type AddCollectionRequestSourcesParams struct {
+	RunID uuid.UUID
+	Keys  []string
+	Owner uuid.UUID
 }
 
-func (q *Queries) AddCollectionRequestSource(ctx context.Context, arg AddCollectionRequestSourceParams) error {
-	_, err := q.db.Exec(ctx, addCollectionRequestSource, arg.RunID, arg.CanonicalSourceKey, arg.ProductSourceID)
+func (q *Queries) AddCollectionRequestSources(ctx context.Context, arg AddCollectionRequestSourcesParams) error {
+	_, err := q.db.Exec(ctx, addCollectionRequestSources, arg.RunID, arg.Keys, arg.Owner)
 	return err
 }
 
@@ -144,6 +144,50 @@ func (q *Queries) CollectionRequestMember(ctx context.Context, arg CollectionReq
 	return exists, err
 }
 
+const collectionRequestMembers = `-- name: CollectionRequestMembers :many
+SELECT canonical_source_key, initial_version, initial_contract, initial_request_id
+FROM harvest_v2.source_members
+WHERE product_source_id = $1 AND canonical_source_key = ANY($2::text[])
+ORDER BY canonical_source_key
+`
+
+type CollectionRequestMembersParams struct {
+	ProductSourceID uuid.UUID
+	Keys            []string
+}
+
+type CollectionRequestMembersRow struct {
+	CanonicalSourceKey string
+	InitialVersion     int64
+	InitialContract    string
+	InitialRequestID   *uuid.UUID
+}
+
+func (q *Queries) CollectionRequestMembers(ctx context.Context, arg CollectionRequestMembersParams) ([]CollectionRequestMembersRow, error) {
+	rows, err := q.db.Query(ctx, collectionRequestMembers, arg.ProductSourceID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CollectionRequestMembersRow{}
+	for rows.Next() {
+		var i CollectionRequestMembersRow
+		if err := rows.Scan(
+			&i.CanonicalSourceKey,
+			&i.InitialVersion,
+			&i.InitialContract,
+			&i.InitialRequestID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const collectionRouteStatus = `-- name: CollectionRouteStatus :one
 WITH configured AS (
     SELECT n.id, n.egress_group, p.requests, a.requests AS account_requests,a.daily_limit,
@@ -224,6 +268,32 @@ WHERE id = $1 AND state = 'pending' AND reason IS DISTINCT FROM 'waiting_budget_
 
 func (q *Queries) MarkCollectionBudgetWait(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markCollectionBudgetWait, id)
+	return err
+}
+
+const markInitialCoverage = `-- name: MarkInitialCoverage :exec
+UPDATE harvest_v2.source_members m
+SET initial_version = v.version, initial_contract = $1, initial_request_id = $2
+FROM (SELECT unnest($4::text[]) AS key, unnest($5::bigint[]) AS version) v
+WHERE m.product_source_id = $3 AND m.canonical_source_key = v.key
+`
+
+type MarkInitialCoverageParams struct {
+	Contract  string
+	RequestID *uuid.UUID
+	Owner     uuid.UUID
+	Keys      []string
+	Versions  []int64
+}
+
+func (q *Queries) MarkInitialCoverage(ctx context.Context, arg MarkInitialCoverageParams) error {
+	_, err := q.db.Exec(ctx, markInitialCoverage,
+		arg.Contract,
+		arg.RequestID,
+		arg.Owner,
+		arg.Keys,
+		arg.Versions,
+	)
 	return err
 }
 

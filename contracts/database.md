@@ -18,6 +18,12 @@ Runs. Only active manual event Runs with historical Work are reclassified.
 The dispatch turn belongs to the network policy's group and request class.
 Grant insertion advances it atomically without changing the policy revision.
 
+Migration 00007 stores the last accepted initial version, request contract
+and request UUID on each source member. Admission holds the registration
+lock and writes coverage with the Runs. An unchanged sync preserves it.
+Removing the member retires it. The UUID deliberately outlives expiring
+request details. Reapply the existing deployment grants after migration.
+
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common

@@ -25,6 +25,22 @@ Separate result reads are under `/internal/v2/results/:provider`, its
 `/snapshot` and `/content` endpoints. Authoritative routes and DTOs live in
 `internal/center/url.go`, `internal/collection` and `internal/results`.
 
+## Initial admission
+
+For `initial` only, include `source_versions`, a map from each canonical
+source key to a positive, monotonically increasing activation number.
+Keep that number stable across retries. A changed source activation gets a
+new number. The sorted kinds and the history, refresh and Web content flags
+form the request contract. The latest receipt covers earlier claims for
+the same key and contract, even across batches. An equal or older version
+with a different contract conflicts. Use `manual` for an operator refresh.
+
+Center returns HTTP 202 with `state: "accepted"` and `initial_requests`, a
+map of key to original request UUID. A retry can cover several request IDs.
+Only new keys need a new admission and Runs. Read a request by its UUID
+for actual Work outcomes during the 24-hour retention window. Acknowledging
+delivery does not certify collection or advance an event checkpoint.
+
 ## Steam coverage
 
 For a manual or initial request containing `steam.events`, set `history: true`

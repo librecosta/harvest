@@ -41,6 +41,9 @@ func TestNativeOnDemandWorkSharing(t *testing.T) {
 	for _, intent := range []string{"initial", "prefill", "backfill", "scheduled"} {
 		input := players
 		input.Execution = intent
+		if intent == "initial" {
+			input.SourceVersions = map[string]int64{"620": 1}
+		}
 		if _, err := service.RequestCollection(ctx, owner, "steam", input); !errors.Is(err, collection.ErrInvalid) {
 			t.Fatalf("%s bypassed inventory or operation constraints: %v", intent, err)
 		}
@@ -108,5 +111,52 @@ func TestNativeOnDemandWorkSharing(t *testing.T) {
 	got, err := service.GetRun(ctx, full.ID)
 	if err != nil || got.Result == nil || *got.Result != "completed" || got.CompletedCount != 1 {
 		t.Fatalf("full Run did not reconcile shared work: %+v, %v", got, err)
+	}
+
+	// Serialize two dispatchers under one owner. Replay is still free after
+	// request retention and when all admission capacity has been consumed.
+	initial := collection.RequestSpec{Execution: "initial", SourceKeys: []string{"620", "620"}, SourceVersions: map[string]int64{"620": 2}, Kinds: []string{"steam.events"}, History: true}
+	type outcome struct {
+		req collection.CollectionRequest
+		err error
+	}
+	outcomes := make(chan outcome, 2)
+	for range 2 {
+		go func() { r, e := service.RequestCollection(ctx, owner, "steam", initial); outcomes <- outcome{r, e} }()
+	}
+	left, right := <-outcomes, <-outcomes
+	admitted := left.req.InitialRequests["620"]
+	if left.err != nil || right.err != nil || admitted == uuid.Nil() || right.req.InitialRequests["620"] != admitted {
+		t.Fatalf("concurrent coverage: %+v / %+v", left, right)
+	}
+	var runs, items int
+	if err := pool.QueryRow(ctx, `SELECT count(DISTINCT r.id),count(*) FROM harvest_v2.collection_runs r JOIN harvest_v2.run_items i ON i.run_id=r.id WHERE r.execution='backfill'`).Scan(&runs, &items); err != nil || runs != 1 || items != 2 {
+		t.Fatalf("duplicate backfill: %d/%d %v", runs, items, err)
+	}
+	initial.SourceVersions["620"] = 1
+	older, err := service.RequestCollection(ctx, owner, "steam", initial)
+	if err != nil || older.InitialRequests["620"] != admitted {
+		t.Fatal("earlier claim lost the superseding receipt", err)
+	}
+	initial.History = false
+	if _, err := service.RequestCollection(ctx, owner, "steam", initial); !errors.Is(err, collection.ErrConflict) {
+		t.Fatal("incompatible activation reused", err)
+	}
+	initial.History = true
+	initial.SourceVersions["620"] = 2
+	if _, err := pool.Exec(ctx, `DELETE FROM harvest_v2.collection_requests WHERE id=$1`, admitted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO harvest_v2.collection_requests(id,product_source_id,execution,expires_at)
+        SELECT uuidv7(),$1,'manual',now()+interval '1 day' FROM generate_series(1,60)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := service.RequestCollection(ctx, owner, "steam", initial)
+	if err != nil || replay.InitialRequests["620"] != admitted {
+		t.Fatal("lost durable coverage", err)
+	}
+	initial.SourceVersions["620"] = 3
+	if _, err := service.RequestCollection(ctx, owner, "steam", initial); !errors.Is(err, collection.ErrRequestLimit) {
+		t.Fatal("activation bypassed admission", err)
 	}
 }

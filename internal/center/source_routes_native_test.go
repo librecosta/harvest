@@ -398,8 +398,10 @@ func TestNativeSourceRouting(t *testing.T) {
 		WHERE egress_group=$1 AND class='steam_storefront'`, us.group)
 	mustExec("INSERT INTO harvest_v2.source_members(product_source_id,canonical_source_key) VALUES ($1,'620')", steam)
 	initial, err := a.collection.RequestCollection(ctx, steam, "steam", collection.RequestSpec{
-		Execution: "initial", SourceKeys: []string{"620"}, Kinds: []string{"steam.events", "steam.details"}, History: true,
+		Execution: "initial", SourceVersions: map[string]int64{"620": 1}, SourceKeys: []string{"620"}, Kinds: []string{"steam.events", "steam.details"}, History: true,
 	})
+	must(err)
+	initial, err = a.collection.GetCollectionRequest(ctx, steam, "steam", initial.InitialRequests["620"])
 	must(err)
 	prefill, err := a.collection.RequestCollection(ctx, steam, "steam", collection.RequestSpec{
 		Execution: "prefill", SourceKeys: []string{"620", "621", "622", "623", "624", "625"},

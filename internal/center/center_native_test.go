@@ -406,8 +406,24 @@ func TestNativeV2Center(t *testing.T) {
 		"source_keys": keys, "kinds": []string{"steam.price"}}, nil, 400)
 	var initial collection.CollectionRequest
 	request("POST", endpoint, productTokenINTL, collection.RequestSpec{
-		Execution: "initial", SourceKeys: keys[:1], Kinds: []string{"steam.details", "steam.events"}, History: true,
+		Execution: "initial", SourceVersions: map[string]int64{keys[0]: 1}, SourceKeys: keys[:1], Kinds: []string{"steam.details", "steam.events"}, History: true,
 	}, &initial, 202)
+	// The first response is lost. A regrouped retry must only admit the new key.
+	firstID := initial.InitialRequests[keys[0]]
+	regroup := collection.RequestSpec{Execution: "initial", SourceKeys: keys[:2], SourceVersions: map[string]int64{keys[0]: 1, keys[1]: 1},
+		Kinds: []string{"steam.events", "steam.details"}, History: true}
+	var retry collection.CollectionRequest
+	request("POST", endpoint, productTokenINTL, regroup, &retry, 202)
+	secondID := retry.InitialRequests[keys[1]]
+	if retry.State != "accepted" || retry.InitialRequests[keys[0]] != firstID || firstID == secondID {
+		t.Fatalf("incorrect initial coverage: %+v", retry)
+	}
+	var second collection.CollectionRequest
+	request("GET", endpoint+"/"+secondID.String(), productTokenINTL, nil, &second, 200)
+	if len(second.Items) != 3 || slices.ContainsFunc(second.Items, func(w collection.RequestWork) bool { return w.SourceKey != keys[1] }) {
+		t.Fatalf("previously accepted key was replayed: %+v", second)
+	}
+	request("GET", endpoint+"/"+initial.InitialRequests[keys[0]].String(), productTokenINTL, nil, &initial, 200)
 	// The configured details plan has one scope. Backfill still requests both languages.
 	if initial.Execution != "initial" || len(initial.Items) != 3 {
 		t.Fatalf("unexpected initial collection: %+v", initial)

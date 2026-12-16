@@ -32,21 +32,23 @@ var ErrRequestLimit = errors.New("collection request limit reached")
 var ErrInventoryMember = fmt.Errorf("%w: source is outside the product inventory", ErrInvalid)
 
 type RequestSpec struct {
-	Execution  string   `json:"execution"`
-	SourceKeys []string `json:"source_keys"`
-	Kinds      []string `json:"kinds"`
-	Refresh    bool     `json:"refresh,omitempty"`
-	History    bool     `json:"history,omitempty"`
-	WebContent bool     `json:"web_content,omitempty"`
+	SourceVersions map[string]int64 `json:"source_versions,omitempty"`
+	Execution      string           `json:"execution"`
+	SourceKeys     []string         `json:"source_keys"`
+	Kinds          []string         `json:"kinds"`
+	Refresh        bool             `json:"refresh,omitempty"`
+	History        bool             `json:"history,omitempty"`
+	WebContent     bool             `json:"web_content,omitempty"`
 }
 
 type CollectionRequest struct {
-	ID        uuid.UUID     `json:"id"`
-	Provider  string        `json:"provider"`
-	Execution string        `json:"execution"`
-	State     string        `json:"state"`
-	ExpiresAt time.Time     `json:"expires_at"`
-	Items     []RequestWork `json:"items"`
+	InitialRequests map[string]uuid.UUID `json:"initial_requests,omitempty"`
+	ID              uuid.UUID            `json:"id,omitzero"`
+	Provider        string               `json:"provider"`
+	Execution       string               `json:"execution"`
+	State           string               `json:"state"`
+	ExpiresAt       time.Time            `json:"expires_at,omitzero"`
+	Items           []RequestWork        `json:"items,omitzero"`
 }
 
 type RequestWork struct {
@@ -153,7 +155,20 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	return slices.Compact(keys), slices.Compact(kinds), nil
+	keys = slices.Compact(keys)
+	if input.Execution == ExecutionInitial {
+		if len(input.SourceVersions) != len(keys) {
+			return nil, nil, ErrInvalid
+		}
+		for _, key := range keys {
+			if input.SourceVersions[key] <= 0 {
+				return nil, nil, ErrInvalid
+			}
+		}
+	} else if len(input.SourceVersions) != 0 {
+		return nil, nil, ErrInvalid
+	}
+	return keys, slices.Compact(kinds), nil
 }
 
 func defaultScopes(kind string) []Scope {
@@ -221,12 +236,39 @@ func normalizedRequestScopes(kind string, scopes []Scope) ([]Scope, error) {
 	return scopes, nil
 }
 
+// A single POST can contain both retries and newly registered sources.
+// Only the latter enter the new Runs. Never roll back a newer activation.
+func initialCoverage(members []queries.CollectionRequestMembersRow, versions map[string]int64, contract string, id uuid.UUID) ([]string, map[string]uuid.UUID, error) {
+	covered := make(map[string]uuid.UUID, len(members))
+	var pending []string
+	for _, member := range members {
+		key := member.CanonicalSourceKey
+		version := versions[key]
+		if version <= member.InitialVersion {
+			// Two owners can share an origin. A later acceptance also
+			// covers the earlier claim when both requested the same work.
+			if contract != member.InitialContract || member.InitialRequestID == nil {
+				return nil, nil, ErrConflict
+			}
+			covered[key] = *member.InitialRequestID
+			continue
+		}
+		pending = append(pending, key)
+		covered[key] = id
+	}
+	return pending, covered, nil
+}
+
 func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provider string, input RequestSpec) (CollectionRequest, error) {
 	keys, kinds, err := input.validate(provider)
 	if err != nil {
 		return CollectionRequest{}, err
 	}
 	id := uuid.NewV7()
+	// The owner lock serializes membership sync, admission and replay. A caller
+	// may reclaim a different set of keys after losing the original response.
+	var coverage map[string]uuid.UUID
+	var contract string
 	err = s.transaction(ctx, func(q *queries.Queries) error {
 		if _, err := q.LockCollectionRequestOwner(ctx, owner); err != nil {
 			return classify(err)
@@ -235,19 +277,27 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		if err != nil {
 			return err
 		}
-		if count >= 60 {
-			return ErrRequestLimit
-		}
 		if input.Execution != ExecutionPrefill {
-			for _, key := range keys {
-				member, err := q.CollectionRequestMember(ctx, queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
-				if err != nil {
+			members, err := q.CollectionRequestMembers(ctx, queries.CollectionRequestMembersParams{ProductSourceID: owner, Keys: keys})
+			if err != nil {
+				return err
+			}
+			if len(members) != len(keys) {
+				if count >= 60 {
+					return ErrRequestLimit
+				}
+				return ErrInventoryMember
+			}
+			if input.Execution == ExecutionInitial {
+				contract = fmt.Sprintf("%s/%t/%t/%t", strings.Join(kinds, ","), input.Refresh, input.History, input.WebContent)
+				keys, coverage, err = initialCoverage(members, input.SourceVersions, contract, id)
+				if err != nil || len(keys) == 0 {
 					return err
 				}
-				if !member {
-					return ErrInventoryMember
-				}
 			}
+		}
+		if count >= 60 {
+			return ErrRequestLimit
 		}
 		now, err := q.CollectionClock(ctx)
 		if err != nil {
@@ -272,10 +322,24 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		if !added {
 			return fmt.Errorf("%w: no selected kind applies to the sources", ErrInvalid)
 		}
+		if coverage != nil {
+			versions := make([]int64, len(keys))
+			for i, k := range keys {
+				versions[i] = input.SourceVersions[k]
+			}
+			return q.MarkInitialCoverage(ctx, queries.MarkInitialCoverageParams{
+				Owner: owner, Keys: keys, Versions: versions, Contract: contract, RequestID: &id,
+			})
+		}
 		return nil
 	})
 	if err != nil {
 		return CollectionRequest{}, err
+	}
+	if coverage != nil {
+		// A regrouped retry can span several requests. Return their identities
+		// without loading every Work or implying that collection has finished.
+		return CollectionRequest{Provider: provider, Execution: ExecutionInitial, State: "accepted", InitialRequests: coverage}, nil
 	}
 	return s.GetCollectionRequest(ctx, owner, provider, id)
 }
@@ -314,12 +378,10 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 	if err := q.AddCollectionRequestRun(ctx, queries.AddCollectionRequestRunParams{RequestID: requestID, RunID: run.ID}); err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if err := q.AddCollectionRequestSource(ctx, queries.AddCollectionRequestSourceParams{
-			RunID: run.ID, CanonicalSourceKey: key, ProductSourceID: owner,
-		}); err != nil {
-			return err
-		}
+	if err := q.AddCollectionRequestSources(ctx, queries.AddCollectionRequestSourcesParams{
+		RunID: run.ID, Keys: keys, Owner: owner,
+	}); err != nil {
+		return err
 	}
 	if execution == ExecutionBackfill {
 		for i := range scopes {
