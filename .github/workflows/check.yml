@@ -2,9 +2,9 @@ name: Harvest checks
 
 on:
   push:
-    branches: [develop, pre-master, master]
+    branches: [develop, master]
   pull_request:
-    branches: [develop, pre-master, master]
+    branches: [develop, master]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   check:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/develop' || github.base_ref == 'develop'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     concurrency:
@@ -30,8 +30,11 @@ jobs:
           version: '3.55.0'
       - run: task check:fast
 
-  candidate:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/pre-master'
+  release:
+    permissions:
+      actions: read
+      contents: read
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -46,18 +49,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: "Release PR #${{ github.event.number }} on ${{ github.event.pull_request.base.sha }}"
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/scripts/release-image.sh verify-pr
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           version: '3.55.0'
+      - if: steps.pr.outputs.checked != 'true'
+        run: task check:fast
       - run: go mod tidy -diff
       - run: task sql:check build
       - name: Test migrations and independent Center/Worker protocol
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash .github/scripts/check-candidate.sh
+        run: bash .github/scripts/check-release.sh
 
   publish:
     if: github.repository == 'librecosta/harvest' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -69,6 +83,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
       packages: write
     services:
       postgres:
@@ -83,10 +98,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify the release candidate tree
+      - name: Verify the merged Release PR and its validated tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/release-image.sh verify-candidate
+        run: bash .github/scripts/release-image.sh verify-release
       - name: Select OCI version
         run: bash .github/scripts/release-image.sh version
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
