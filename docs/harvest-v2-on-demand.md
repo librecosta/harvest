@@ -1,12 +1,15 @@
 # Product collection requests
 
 A product sends its product Bearer credential to `/internal/v2/product`.
-Manual acquisition requires active membership. Prefill accepts an unregistered
+Manual and initial acquisition require active membership. Prefill accepts an unregistered
 Steam AppID or public Web origin. Only the registered requester can access it.
 
 - `POST /:provider/collection-requests` sends `source_keys` and optional `kinds`.
   Use `execution: "prefill"` for a new draft and `refresh: true` for a fresh
   request. Steam prefill uses details conditions and Web prefill uses HTTP Auto.
+  Use `manual` for an operator refresh and `initial` after registration.
+  All three share the limit of 60 requests per product source per rolling
+  hour, with at most 40 source keys per request. Callers cannot set a priority.
 - `GET /:provider/collection-requests/:id` returns per-source states.
 - `GET /:provider/collection-requests/:id/prefill` returns collected material.
 - `POST /:provider/sync` refreshes that product's own inventory.
@@ -22,10 +25,29 @@ Separate result reads are under `/internal/v2/results/:provider`, its
 `/snapshot` and `/content` endpoints. Authoritative routes and DTOs live in
 `internal/center/url.go`, `internal/collection` and `internal/results`.
 
+## Initial admission
+
+For `initial` only, include `source_versions`, a map from each canonical
+source key to a positive, monotonically increasing activation number.
+Keep that number stable across retries. A changed source activation gets a
+new number. The sorted kinds and the history, refresh and Web content flags
+form the request contract. The latest receipt covers earlier claims for
+the same key and contract, even across batches. An equal or older version
+with a different contract conflicts. Use `manual` for an operator refresh.
+
+Center returns HTTP 202 with `state: "accepted"` and `initial_requests`, a
+map of key to original request UUID. A retry can cover several request IDs.
+Only new keys need a new admission and Runs. Read a request by its UUID
+for actual Work outcomes during the 24-hour retention window. Acknowledging
+delivery does not certify collection or advance an event checkpoint.
+
 ## Steam coverage
 
-For a manual request containing `steam.events`, set `history: true` to start or
-resume English and Simplified Chinese history. Each page uses one Work item
+For a manual or initial request containing `steam.events`, set `history: true`
+to start or resume English and Simplified Chinese history. Center gives only
+the events Run the `backfill` execution and a 24-hour window. Other on-demand
+Runs keep two hours, except Players which always closes at the UTC hour.
+Each page uses one Work item
 and a Store request. English articles may use one additional official-feed
 request for attribution. Work counts grow as pages arrive. Read
 `GET /internal/v2/product/steam/event-history?source=<AppID>` with the same
@@ -36,6 +58,8 @@ An anchor-only page ends the historical walk. A final recent pass catches
 arrivals since page one. Ordinary refreshes start with four events and
 follow a gap to the last confirmed head for a covered source. An interrupted
 backfill keeps its checkpoint. Repeat the manual history request to resume it.
+Completed languages are skipped when another language has an unfinished walk.
+An all-expired request reports `expired` while its receipt is retained.
 An invalid anchor or cycle requires a fresh walk.
 
 Use one `steam.price` plan at the Details frequency. Keep HK as the default.

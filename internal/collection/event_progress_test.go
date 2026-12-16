@@ -153,6 +153,37 @@ func TestNativeEventCheckpoint(t *testing.T) {
 	if err != nil || resumed != w.Window {
 		t.Fatal("failed to resume the exact page", err)
 	}
+
+	// A queued continuation can expire without sending a request. The next
+	// explicit walk must use that page, including its reduced window.
+	progress, err := q.LockSteamProgress(ctx, queries.LockSteamProgressParams{AppID: "730", Language: "english"})
+	if err != nil || progress.WorkID == nil {
+		t.Fatal("missing resumed work", err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO harvest_v2.run_items(id,run_id,canonical_source_key,scope_key,scope)
+		VALUES($1,$2,'730','waiting','{}')`, *progress.WorkID, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE harvest_v2.collection_runs SET window_start=now()-interval '25 hours',
+		window_end=now()-interval '1 hour' WHERE id=$1`, run); err != nil {
+		t.Fatal(err)
+	}
+	if err = q.ExpireCollectionWork(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err = beginEventHistory(ctx, q, "730", "english", uuid.NewV7())
+	if err != nil || resumed != w.Window {
+		t.Fatal("queue expiry reset the history checkpoint", err)
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO harvest_v2.steam_event_progress(app_id,language,complete,head)
+		VALUES('730','schinese',true,'51')`); err != nil {
+		t.Fatal(err)
+	}
+	covered, err := completedHistoryLanguages(ctx, q, "730")
+	if err != nil || !covered["schinese"] || covered["english"] {
+		t.Fatal("resuming history would replay completed languages", err)
+	}
 }
 
 func TestHistoryUsesBothLanguagesAndPriceDefaultsToHK(t *testing.T) {

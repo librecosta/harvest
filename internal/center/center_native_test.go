@@ -400,6 +400,55 @@ func TestNativeV2Center(t *testing.T) {
 		t.Fatalf("inventory reads for three accepted requests: explicit=%d on demand=%d", before, after)
 	}
 	t.Logf("bulk intake: %d → %d inventory reads for three accepted collection requests", before, after)
+
+	endpoint := product + "/collection-requests"
+	request("POST", endpoint, productTokenINTL, map[string]any{"execution": "manual", "priority": "prefill",
+		"source_keys": keys, "kinds": []string{"steam.price"}}, nil, 400)
+	var initial collection.CollectionRequest
+	request("POST", endpoint, productTokenINTL, collection.RequestSpec{
+		Execution: "initial", SourceVersions: map[string]int64{keys[0]: 1}, SourceKeys: keys[:1], Kinds: []string{"steam.details", "steam.events"}, History: true,
+	}, &initial, 202)
+	// The first response is lost. A regrouped retry must only admit the new key.
+	firstID := initial.InitialRequests[keys[0]]
+	regroup := collection.RequestSpec{Execution: "initial", SourceKeys: keys[:2], SourceVersions: map[string]int64{keys[0]: 1, keys[1]: 1},
+		Kinds: []string{"steam.events", "steam.details"}, History: true}
+	var retry collection.CollectionRequest
+	request("POST", endpoint, productTokenINTL, regroup, &retry, 202)
+	secondID := retry.InitialRequests[keys[1]]
+	if retry.State != "accepted" || retry.InitialRequests[keys[0]] != firstID || firstID == secondID {
+		t.Fatalf("incorrect initial coverage: %+v", retry)
+	}
+	var second collection.CollectionRequest
+	request("GET", endpoint+"/"+secondID.String(), productTokenINTL, nil, &second, 200)
+	if len(second.Items) != 3 || slices.ContainsFunc(second.Items, func(w collection.RequestWork) bool { return w.SourceKey != keys[1] }) {
+		t.Fatalf("previously accepted key was replayed: %+v", second)
+	}
+	request("GET", endpoint+"/"+initial.InitialRequests[keys[0]].String(), productTokenINTL, nil, &initial, 200)
+	// The configured details plan has one scope. Backfill still requests both languages.
+	if initial.Execution != "initial" || len(initial.Items) != 3 {
+		t.Fatalf("unexpected initial collection: %+v", initial)
+	}
+	for _, item := range initial.Items {
+		run, err := scheduler.GetRun(ctx, item.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent, window := "initial", 2*time.Hour
+		if item.Kind == "steam.events" {
+			intent, window = "backfill", 24*time.Hour
+		}
+		if run.Execution != intent || run.WindowEnd.Sub(run.WindowStart) != window {
+			t.Fatalf("wrong intent or deadline for %s: %+v", item.Kind, run)
+		}
+		var diagnostic struct {
+			Priority string       `json:"priority_class"`
+			Reasons  []workReason `json:"reasons"`
+		}
+		request("GET", management+"/runs/"+item.RunID.String()+"/diagnostics", ops, nil, &diagnostic, 200)
+		if diagnostic.Priority != intent || len(diagnostic.Reasons) != 1 || diagnostic.Reasons[0].Reason != "no_eligible_egress" {
+			t.Fatalf("unexpected queue diagnostics: %+v", diagnostic)
+		}
+	}
 }
 
 type playersFixture struct{}

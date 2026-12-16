@@ -111,6 +111,10 @@ func (q *Queries) CreateNetworkAccount(ctx context.Context, arg CreateNetworkAcc
 }
 
 const createNetworkGrant = `-- name: CreateNetworkGrant :one
+WITH advance AS (
+    UPDATE harvest_v2.network_policies SET dispatch_turn = dispatch_turn + 1
+    WHERE egress_group = $9 AND class = $10
+)
 INSERT INTO harvest_v2.network_grants (id, work_id, lease_id, generation, worker_id, boot_id, node_id, region,
     egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set, request_until)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id, work_id, lease_id, generation, worker_id, boot_id, node_id, region, egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, settled_at, used, unused, retry_after_seconds, latency_millis, egress_set, failure_stage, result_code, reassigned, request_until, diagnostics
@@ -239,7 +243,7 @@ func (q *Queries) CreateNetworkNode(ctx context.Context, arg CreateNetworkNodePa
 const createNetworkPolicy = `-- name: CreateNetworkPolicy :one
 INSERT INTO harvest_v2.network_policies (egress_group, class, window_seconds, requests, burst, concurrency,
     timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until, dispatch_turn
 `
 
 type CreateNetworkPolicyParams struct {
@@ -288,6 +292,7 @@ func (q *Queries) CreateNetworkPolicy(ctx context.Context, arg CreateNetworkPoli
 		&i.Enabled,
 		&i.Revision,
 		&i.CooldownUntil,
+		&i.DispatchTurn,
 	)
 	return i, err
 }
@@ -589,7 +594,7 @@ func (q *Queries) ListNetworkNodes(ctx context.Context) ([]HarvestV2NetworkNode,
 }
 
 const listNetworkPolicies = `-- name: ListNetworkPolicies :many
-SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until FROM harvest_v2.network_policies ORDER BY egress_group, class
+SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until, dispatch_turn FROM harvest_v2.network_policies ORDER BY egress_group, class
 `
 
 func (q *Queries) ListNetworkPolicies(ctx context.Context) ([]HarvestV2NetworkPolicy, error) {
@@ -616,6 +621,7 @@ func (q *Queries) ListNetworkPolicies(ctx context.Context) ([]HarvestV2NetworkPo
 			&i.Enabled,
 			&i.Revision,
 			&i.CooldownUntil,
+			&i.DispatchTurn,
 		); err != nil {
 			return nil, err
 		}
@@ -694,7 +700,7 @@ func (q *Queries) ListWorkerNetworkNodes(ctx context.Context, workerID string) (
 }
 
 const listWorkerNetworkPolicies = `-- name: ListWorkerNetworkPolicies :many
-SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until FROM harvest_v2.network_policies WHERE egress_group = ANY($1::text[]) AND enabled ORDER BY egress_group, class
+SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until, dispatch_turn FROM harvest_v2.network_policies WHERE egress_group = ANY($1::text[]) AND enabled ORDER BY egress_group, class
 `
 
 func (q *Queries) ListWorkerNetworkPolicies(ctx context.Context, dollar_1 []string) ([]HarvestV2NetworkPolicy, error) {
@@ -721,6 +727,7 @@ func (q *Queries) ListWorkerNetworkPolicies(ctx context.Context, dollar_1 []stri
 			&i.Enabled,
 			&i.Revision,
 			&i.CooldownUntil,
+			&i.DispatchTurn,
 		); err != nil {
 			return nil, err
 		}
@@ -829,7 +836,7 @@ func (q *Queries) LockNetworkNode(ctx context.Context, id uuid.UUID) (HarvestV2N
 }
 
 const lockNetworkPolicy = `-- name: LockNetworkPolicy :one
-SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until FROM harvest_v2.network_policies WHERE egress_group = $1 AND class = $2 FOR UPDATE
+SELECT egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until, dispatch_turn FROM harvest_v2.network_policies WHERE egress_group = $1 AND class = $2 FOR UPDATE
 `
 
 type LockNetworkPolicyParams struct {
@@ -855,6 +862,7 @@ func (q *Queries) LockNetworkPolicy(ctx context.Context, arg LockNetworkPolicyPa
 		&i.Enabled,
 		&i.Revision,
 		&i.CooldownUntil,
+		&i.DispatchTurn,
 	)
 	return i, err
 }
@@ -1127,7 +1135,7 @@ func (q *Queries) UpdateNetworkNode(ctx context.Context, arg UpdateNetworkNodePa
 const updateNetworkPolicy = `-- name: UpdateNetworkPolicy :one
 UPDATE harvest_v2.network_policies SET window_seconds = $3, requests = $4, burst = $5, concurrency = $6,
     timeout_seconds = $7, max_attempts = $8, retry_seconds = $9, cooldown_seconds = $10, account_id = $11,
-    enabled = $12, revision = revision + 1 WHERE egress_group = $1 AND class = $2 AND revision = $13 RETURNING egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until
+    enabled = $12, revision = revision + 1 WHERE egress_group = $1 AND class = $2 AND revision = $13 RETURNING egress_group, class, window_seconds, requests, burst, concurrency, timeout_seconds, max_attempts, retry_seconds, cooldown_seconds, account_id, enabled, revision, cooldown_until, dispatch_turn
 `
 
 type UpdateNetworkPolicyParams struct {
@@ -1178,6 +1186,7 @@ func (q *Queries) UpdateNetworkPolicy(ctx context.Context, arg UpdateNetworkPoli
 		&i.Enabled,
 		&i.Revision,
 		&i.CooldownUntil,
+		&i.DispatchTurn,
 	)
 	return i, err
 }

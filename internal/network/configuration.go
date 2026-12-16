@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -241,11 +242,78 @@ func (s *Service) SavePolicy(ctx context.Context, spec PolicySpec, expected int6
 			CooldownSeconds: int32(spec.CooldownSeconds), AccountID: account, Enabled: spec.Enabled})
 		return policyModel(row), classify(err)
 	}
-	row, err := s.q.UpdateNetworkPolicy(ctx, queries.UpdateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
-		WindowSeconds: int32(spec.WindowSeconds), Requests: int32(spec.Requests), Burst: int32(spec.Burst), Concurrency: int32(spec.Concurrency),
-		TimeoutSeconds: int32(spec.TimeoutSeconds), MaxAttempts: int32(spec.MaxAttempts), RetrySeconds: int32(spec.RetrySeconds),
-		CooldownSeconds: int32(spec.CooldownSeconds), AccountID: account, Enabled: spec.Enabled, Revision: expected})
+	var row queries.HarvestV2NetworkPolicy
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		prior, err := q.LockNetworkPolicy(ctx, queries.LockNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class})
+		if err != nil {
+			return err
+		}
+		if prior.Revision != expected {
+			return ErrConflict
+		}
+		if prev := policyModel(prior); prev.Account != spec.Account {
+			if err := checkAccountChange(ctx, q, prev, spec.Account); err != nil {
+				return err
+			}
+		}
+		row, err = q.UpdateNetworkPolicy(ctx, queries.UpdateNetworkPolicyParams{EgressGroup: spec.EgressGroup, Class: spec.Class,
+			WindowSeconds: int32(spec.WindowSeconds), Requests: int32(spec.Requests), Burst: int32(spec.Burst), Concurrency: int32(spec.Concurrency),
+			TimeoutSeconds: int32(spec.TimeoutSeconds), MaxAttempts: int32(spec.MaxAttempts), RetrySeconds: int32(spec.RetrySeconds),
+			CooldownSeconds: int32(spec.CooldownSeconds), AccountID: account, Enabled: spec.Enabled, Revision: expected})
+		return err
+	})
 	return policyModel(row), classify(err)
+}
+
+// Grants keep the account they were issued against. Switch only after the
+// route has drained and its charges have aged out of both account windows.
+func checkAccountChange(ctx context.Context, q *queries.Queries, policy Policy, next string) error {
+	ids := []string{policy.Account, next}
+	slices.Sort(ids) // concurrent swaps take the same lock order
+	var accounts []queries.HarvestV2NetworkAccount
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		account, err := q.LockNetworkAccount(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalid
+		}
+		if err != nil {
+			return err
+		}
+		accounts = append(accounts, account)
+	}
+	now, err := q.CollectionClock(ctx)
+	if err != nil {
+		return err
+	}
+	if cooling(policy.CooldownUntil, now) {
+		return ErrConflict
+	}
+	start, _ := fixedWindow(now, int32(policy.WindowSeconds))
+	for _, a := range accounts {
+		if a.ID == policy.Account && cooling(a.CooldownUntil, now) {
+			return ErrConflict
+		}
+		if a.Requests > 0 {
+			from, _ := fixedWindow(now, a.WindowSeconds)
+			start = earlier(start, from)
+		}
+		if a.DailyLimit > 0 {
+			from, _ := fixedWindow(now, 86400)
+			start = earlier(start, from)
+		}
+	}
+	u, err := q.NetworkGroupUsage(ctx, queries.NetworkGroupUsageParams{EgressGroup: policy.EgressGroup, Class: policy.Class, WindowStart: start, AsOf: now})
+	if err != nil {
+		return err
+	}
+	if u.Active > 0 || u.Booked > 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 func validRate(seconds, requests int) bool {

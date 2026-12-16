@@ -111,13 +111,12 @@ func (a *api) claim(c fiber.Ctx) error {
 		return c.JSON(out)
 	}
 	start := int(a.routeTurn.Add(1) % uint64(len(routes)))
-	// Rotate over the available classes and paths. ClaimReserved chooses
-	// the aged/deadline-ordered Run for each eligible route transaction.
+	// Rotate over classes and paths. Each route has its own dispatch order.
 	for index, inactive := 0, 0; len(out.Work) < slots && inactive < len(routes) && index < 64; index++ {
 		route := routes[(start+index)%len(routes)]
 		var reservation network.Grant
 		var selected uuid.UUID
-		claimRoute := collection.ClaimRoute{Region: route.node.Region, Set: route.node.EgressSet, Group: route.node.EgressGroup, Class: route.policy.Class}
+		claimRoute := collection.ClaimRoute{NodeID: route.node.ID, Region: route.node.Region, Set: route.node.EgressSet, Group: route.node.EgressGroup, Class: route.policy.Class}
 		work, err := a.collection.ClaimReserved(ctx, name, claimRoute, route.kinds, workLease, func(tx pgx.Tx, work collection.Work) error {
 			selected = work.ID
 			reused, err := a.collection.ReuseNetworkEvidence(ctx, tx, name, route.node.Region, route.node.EgressGroup, work)

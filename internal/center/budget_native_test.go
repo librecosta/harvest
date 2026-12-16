@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"flag"
 	"io"
 	"net/http"
@@ -100,7 +101,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 		must(json.UnmarshalRead(reply.Body, output))
 	}
 
-	_, err = a.registry.Register(ctx, registry.Registration{ProductKey: "budget-fixture", Provider: "steam", Enabled: true,
+	owner, err := a.registry.Register(ctx, registry.Registration{ProductKey: "budget-fixture", Provider: "steam", Enabled: true,
 		Endpoint: upstream.URL, CredentialRef: "budget-source"})
 	must(err)
 	missedSlots := slot.Add(-24 * time.Hour)
@@ -149,6 +150,18 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	if len(allowed) != 1 || allowed[0].Group != first.group || allowed[0].Requests != 1 {
 		t.Fatalf("first egress group did not reserve the shared daily allowance: %+v", allowed)
 	}
+	// Changing the charged account must not open another allowance for
+	// the same route while a reservation or its daily charge is outstanding.
+	detach := func() {
+		t.Helper()
+		policy := network.PolicySpec{EgressGroup: first.group, Class: provider.SteamWebAPI,
+			WindowSeconds: 3600, Requests: 10, Burst: 1, Concurrency: 1, TimeoutSeconds: 5, MaxAttempts: 1,
+			CooldownSeconds: 10, Enabled: true}
+		if _, err := a.network.SavePolicy(ctx, policy, 1); !errors.Is(err, network.ErrConflict) {
+			t.Fatalf("detached a charged policy: %v", err)
+		}
+	}
+	detach()
 	assignment := allowed[0]
 	work := assignment.Work
 	result, err := provider.Collect(ctx, provider.Request{Provider: work.Provider, Kind: work.Kind, Key: work.CanonicalSourceKey,
@@ -162,6 +175,7 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	if len(submitted.Receipts) != 1 || submitted.Receipts[0].Status != "accepted" {
 		t.Fatalf("first egress group did not settle the spent request: %+v", submitted)
 	}
+	detach()
 	if unexpected := claim(second); len(unexpected) != 0 {
 		t.Fatalf("second egress group bypassed the shared daily limit: %+v", unexpected)
 	}
@@ -206,7 +220,31 @@ func TestNativeV2SharedDailyBudget(t *testing.T) {
 	account.DailyLimit = 2
 	_, err = a.network.SaveAccount(ctx, account.AccountSpec, account.Revision)
 	must(err)
-	if retry := claim(second); len(retry) != 1 || retry[0].Group != second.group || retry[0].Work.ID != pendingID {
+	retry := claim(second)
+	if len(retry) != 1 || retry[0].Group != second.group || retry[0].Work.ID != pendingID {
 		t.Fatalf("raising the daily limit did not release the same pending Work to the second group: %+v", retry)
+	}
+
+	// One closed and one outstanding Web API grant exhaust the same account
+	// for Storefront, even though its own group and class have idle capacity.
+	store, err := a.network.SavePolicy(ctx, network.PolicySpec{EgressGroup: first.group, Class: provider.SteamStorefront,
+		WindowSeconds: 60, Requests: 30, Burst: 2, Concurrency: 1, TimeoutSeconds: 20, MaxAttempts: 2,
+		RetrySeconds: 30, CooldownSeconds: 300, Enabled: true}, 0)
+	must(err)
+	store.Account = account.ID
+	_, err = a.network.SavePolicy(ctx, store.PolicySpec, store.Revision)
+	must(err)
+	_, err = a.collection.RequestCollection(ctx, owner.ID, "steam", collection.RequestSpec{
+		Execution: "prefill", SourceKeys: []string{"4201"}})
+	must(err)
+	if len(claim(first)) != 0 {
+		t.Fatal("Storefront bypassed the shared Web API charges")
+	}
+	// The second Worker returns a completely unused reservation.
+	post(second, protocol.ResultsPath, protocol.ResultsRequest{Version: protocol.Version, BootID: second.boot, Results: []protocol.Submission{{
+		Lease: retry[0].Work.LeaseToken, AllowanceID: retry[0].AllowanceID, Deferred: true,
+	}}}, &submitted)
+	if resumed := claim(first); len(resumed) != 1 || resumed[0].Work.Kind != "steam.details" {
+		t.Fatal("unused capacity did not return to prefill", resumed)
 	}
 }

@@ -151,6 +151,7 @@ type HarvestV2NetworkPolicy struct {
 	Enabled         bool
 	Revision        int64
 	CooldownUntil   *time.Time
+	DispatchTurn    int64
 }
 
 type HarvestV2NetworkReadyRoute struct {
@@ -266,6 +267,9 @@ type HarvestV2SourceMember struct {
 	CanonicalSourceKey string
 	DnsKey             *string
 	RdapKey            *string
+	InitialVersion     int64
+	InitialContract    string
+	InitialRequestID   *uuid.UUID
 }
 
 type HarvestV2SourceRoute struct {

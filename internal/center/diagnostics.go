@@ -2,6 +2,8 @@ package center
 
 import (
 	"errors"
+	"slices"
+	"time"
 	"uuid"
 
 	"github.com/gofiber/fiber/v3"
@@ -59,10 +61,13 @@ func (a *api) runDiagnostics(c fiber.Ctx) error {
 		return reply(c, 0, nil, errInput)
 	}
 	response := struct {
-		RunID    uuid.UUID    `json:"run_id"`
-		Reasons  []workReason `json:"reasons"`
-		Requests runRequests  `json:"requests"`
-		Routes   []runRoute   `json:"routes"`
+		RunID       uuid.UUID    `json:"run_id"`
+		Priority    string       `json:"priority_class"`
+		LastClaimAt *time.Time   `json:"last_claim_at,omitempty"`
+		OldestWait  int64        `json:"oldest_wait_seconds"`
+		Reasons     []workReason `json:"reasons"`
+		Requests    runRequests  `json:"requests"`
+		Routes      []runRoute   `json:"routes"`
 	}{RunID: id, Reasons: []workReason{}, Routes: []runRoute{}}
 	err = pgx.BeginTxFunc(c.Context(), a.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		ctx := c.Context()
@@ -73,12 +78,33 @@ func (a *api) runDiagnostics(c fiber.Ctx) error {
 		} else if err != nil {
 			return err
 		}
-		rows, err := q.CollectionRunReasons(ctx, queries.CollectionRunReasonsParams{RunID: id, RequestClass: provider.Class(run.Kind)})
+		response.Priority, response.LastClaimAt = run.Execution, run.LastClaimAt
+		if run.Kind == "steam.players" {
+			response.Priority = "sampling"
+		}
+		rows, err := q.CollectionRunReasons(ctx, id)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			response.Reasons = append(response.Reasons, workReason(row))
+			if row.State == "pending" && row.Reason == "" {
+				response.OldestWait = max(response.OldestWait, row.WaitSeconds)
+				row.Reason, err = q.CollectionRouteStatus(ctx, queries.CollectionRouteStatusParams{
+					RequestClass: provider.Class(run.Kind), RequestCount: int32(provider.MaxRequestsForKind(run.Kind)),
+					Region: row.Region, EgressSet: row.EgressSet,
+				})
+				if err != nil {
+					return err
+				}
+			}
+			index := slices.IndexFunc(response.Reasons, func(reason workReason) bool {
+				return reason.State == row.State && reason.Reason == row.Reason
+			})
+			if index < 0 {
+				response.Reasons = append(response.Reasons, workReason{State: row.State, Reason: row.Reason, Count: row.Count})
+			} else {
+				response.Reasons[index].Count += row.Count
+			}
 		}
 		requests, err := q.CollectionRunRequests(ctx, id)
 		if err != nil {

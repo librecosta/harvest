@@ -4,6 +4,7 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -201,34 +202,80 @@ func closeGrantResult(cutoff time.Time, request provider.Request, result provide
 }
 
 func (r *runtime) submit(ctx context.Context, a protocol.Assignment, submission protocol.Submission) {
-	body, err := json.Marshal(protocol.ResultsRequest{Version: protocol.Version, BootID: r.boot, Results: []protocol.Submission{submission}})
-	if err != nil || len(body) > protocol.MaxResultBody {
-		r.log.Warn("worker result exceeded submission bounds", "work_id", a.Work.ID)
-		return
-	}
 	deadline := minTime(a.Work.LeaseUntil.Add(centerRequestTimeout), time.Now().Add(30*time.Second))
 	submitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	for attempt := range 6 {
+	log := r.log.With("operation", "worker_result", "kind", a.Work.Kind, "work_id", a.Work.ID, "grant_id", a.AllowanceID)
+	code := r.deliverResult(submitCtx, log, submission)
+	if code == "" || submission.Requests == 0 || submission.Deferred {
+		return
+	}
+	// Report the failed attempt through the same lease, grant and usage accounting.
+	// Never replace the result again if the failure report itself is rejected.
+	submission.Result = provider.Result{State: "failed", Code: code, EgressRegion: submission.Result.EgressRegion}
+	r.deliverResult(submitCtx, log.With("failure_report", true), submission)
+}
+
+// Only a definitive rejection before any ambiguous delivery allows a different payload.
+func (r *runtime) deliverResult(ctx context.Context, log *slog.Logger, submission protocol.Submission) string {
+	body, err := json.Marshal(protocol.ResultsRequest{Version: protocol.Version, BootID: r.boot, Results: []protocol.Submission{submission}})
+	log = log.With("body_bytes", len(body))
+	if err != nil {
+		log.Warn("worker result not sent", "http_status", 0, "failure", "encoding")
+		return "collector_invalid_result"
+	}
+	if len(body) > protocol.MaxResultBody {
+		log.Warn("worker result not sent", "http_status", 0, "failure", "body_too_large")
+		return "result_too_large"
+	}
+	const attempts = 6
+	for attempt := range attempts {
 		var ack protocol.ResultsResponse
-		status, err := r.api.send(submitCtx, protocol.ResultsPath, body, &ack)
-		if err == nil && ack.Version == protocol.Version && len(ack.Receipts) == 1 && ack.Receipts[0].WorkID == a.Work.ID {
+		status, err := r.api.send(ctx, protocol.ResultsPath, body, &ack)
+		if err == nil && ack.Version == protocol.Version && len(ack.Receipts) == 1 && ack.Receipts[0].WorkID == submission.Lease.ID {
 			switch ack.Receipts[0].Status {
-			case "accepted", "conflict":
-				return
+			case "accepted":
+				return ""
+			case "conflict":
+				log.Warn("worker result fenced", "http_status", status, "failure", "lease_conflict")
+				return ""
 			case "invalid":
-				r.log.Warn("Center rejected worker result", "work_id", a.Work.ID, "kind", a.Work.Kind, "result_state", submission.Result.State, "reason", submission.Result.Code)
-				return
+				log.Warn("Center rejected worker result", "http_status", status, "failure", "invalid_result")
+				if attempt == 0 {
+					return "result_rejected"
+				}
+				return ""
 			}
 		}
 		if status >= http.StatusBadRequest && status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
-			return
+			log.Warn("worker result rejected", "http_status", status, "failure", "http_rejected")
+			if attempt == 0 {
+				switch status {
+				case http.StatusRequestEntityTooLarge:
+					return "result_too_large"
+				case http.StatusBadRequest, http.StatusUnprocessableEntity:
+					return "result_rejected"
+				}
+			}
+			return ""
 		}
-		if !sleepContext(submitCtx, (200*time.Millisecond)<<attempt) {
+		// The Center may already have committed. Retry only these exact bytes.
+		if attempt == 0 {
+			failure := "http_error"
+			switch status {
+			case 0:
+				failure = "transport"
+			case http.StatusOK:
+				failure = "invalid_receipt"
+			case http.StatusTooManyRequests:
+				failure = "rate_limited"
+			}
+			log.Warn("worker result receipt unconfirmed", "http_status", status, "failure", failure)
+		}
+		if attempt+1 == attempts || !sleepContext(ctx, (200*time.Millisecond)<<attempt) {
+			log.Warn("worker result delivery stopped", "http_status", status, "failure", "unconfirmed", "attempts", attempt+1)
 			break
 		}
 	}
-	if ctx.Err() == nil {
-		r.log.Warn("worker result receipt unconfirmed", "work_id", a.Work.ID)
-	}
+	return ""
 }

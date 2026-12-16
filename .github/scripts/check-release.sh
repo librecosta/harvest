@@ -20,7 +20,7 @@ http:
 auth:
   operators:
     - name: operator
-      token: release-candidate-operator-credential
+      token: release-integration-operator-credential
 EOF
 done
 task check:native "TEST_CONFIG=$RUNNER_TEMP/center.yaml"

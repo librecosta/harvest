@@ -121,7 +121,7 @@ func (s *Service) materialize(ctx context.Context, id uuid.UUID) error {
 			if len(page) == 0 {
 				break
 			}
-			if err := insertWork(ctx, q, run, page, scopes); err != nil {
+			if _, err := insertWork(ctx, q, run, page, scopes); err != nil {
 				return err
 			}
 			sources += int64(len(page))
@@ -147,36 +147,49 @@ type workInput struct {
 	Scope     Scope     `json:"scope"`
 }
 
-func insertWork(ctx context.Context, q *queries.Queries, run queries.HarvestV2CollectionRun, keys []string, scopes []Scope) error {
+func insertWork(ctx context.Context, q *queries.Queries, run queries.HarvestV2CollectionRun, keys []string, scopes []Scope) (int64, error) {
+	var count int64
 	const batchSize = 256
 	items := make([]string, 0, batchSize)
 	for _, key := range keys {
+		var completed map[string]bool
+		if run.Execution == ExecutionBackfill {
+			var err error
+			completed, err = completedHistoryLanguages(ctx, q, key)
+			if err != nil {
+				return 0, err
+			}
+		}
 		for _, scope := range scopes {
+			if completed[scope.Language] {
+				continue
+			}
 			id := uuid.NewV7()
 			if scope.Window.History {
 				window, err := beginEventHistory(ctx, q, key, scope.Language, id)
 				if err != nil {
-					return err
+					return 0, err
 				}
 				scope.Window = window
 			}
 			input, err := json.Marshal(workInput{ID: id, SourceKey: key, ScopeKey: scope.key(), Scope: scope})
 			if err != nil {
-				return err
+				return 0, err
 			}
+			count++
 			items = append(items, string(input))
 			if len(items) == batchSize {
 				if err := q.InsertCollectionWork(ctx, queries.InsertCollectionWorkParams{RunID: run.ID, PlanID: run.PlanID, Items: items}); err != nil {
-					return err
+					return 0, err
 				}
 				items = items[:0]
 			}
 		}
 	}
 	if len(items) == 0 {
-		return nil
+		return count, nil
 	}
-	return q.InsertCollectionWork(ctx, queries.InsertCollectionWorkParams{RunID: run.ID, PlanID: run.PlanID, Items: items})
+	return count, q.InsertCollectionWork(ctx, queries.InsertCollectionWorkParams{RunID: run.ID, PlanID: run.PlanID, Items: items})
 }
 
 const maxBatch = 64
@@ -191,7 +204,18 @@ func (s *Service) Claim(ctx context.Context, worker string, egressRegions []stri
 }
 
 type ClaimRoute struct {
+	NodeID                    uuid.UUID
 	Region, Set, Group, Class string
+}
+
+// Alternate interactive capacity with one reserved turn per background class.
+// Missing classes yield to the normal order. Players use a separate Web API
+// budget and get first choice there outside reserved turns.
+func dispatchOrder(turn int64) []string {
+	cycle := [...]string{ExecutionPrefill, ExecutionManual, ExecutionPrefill, ExecutionInitial,
+		ExecutionPrefill, ExecutionScheduled, ExecutionPrefill, ExecutionBackfill}
+	return []string{cycle[turn%int64(len(cycle))], "sampling", ExecutionPrefill, ExecutionManual,
+		ExecutionInitial, ExecutionScheduled, ExecutionBackfill}
 }
 
 // ClaimReserved grants one unit of Work and reserves its network allowance in the same transaction.
@@ -218,7 +242,30 @@ func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds
 	work := make([]Work, 0, limit)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		run, err := q.PickCollectionRun(ctx, queries.PickCollectionRunParams{EgressRegions: regions, Kinds: kinds,
+		var turn int64
+		if route.Group != "" {
+			// Preselect only affordable operations. Reserve still checks the exact
+			// request and all live budgets under lock in this transaction.
+			capacity, err := q.DispatchCapacity(ctx, queries.DispatchCapacityParams{NodeID: route.NodeID, Class: route.Class})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			turn = capacity.DispatchTurn
+			var affordable []string
+			for _, kind := range kinds {
+				if int64(requestLimits[kind]) <= capacity.Remaining {
+					affordable = append(affordable, kind)
+				}
+			}
+			if len(affordable) == 0 {
+				return nil
+			}
+			kinds = affordable
+		}
+		run, err := q.PickCollectionRun(ctx, queries.PickCollectionRunParams{EgressRegions: regions, Kinds: kinds, PriorityOrder: dispatchOrder(turn),
 			RouteRegion: route.Region, RouteSet: route.Set, RouteGroup: route.Group, RouteClass: route.Class, RequestLimits: limits})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -227,7 +274,7 @@ func (s *Service) claim(ctx context.Context, worker string, egressRegions, kinds
 			return err
 		}
 		leaseID := uuid.NewV7()
-		rows, err := q.ClaimCollectionWork(ctx, queries.ClaimCollectionWorkParams{RunID: run.ID, Take: int32(limit),
+		rows, err := q.ClaimCollectionWork(ctx, queries.ClaimCollectionWorkParams{RunID: run.ID, Take: int32(limit), PromotedID: run.PromotedID,
 			EgressRegions: regions, LeaseOwner: worker, LeaseID: leaseID, LeaseSeconds: int32(lease / time.Second),
 			RouteRegion: route.Region, RouteSet: route.Set, RouteGroup: route.Group, RouteClass: route.Class, RequestLimits: limits})
 		if err != nil {

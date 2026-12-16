@@ -3,7 +3,7 @@
 Center synchronizes the complete product inventory using an origin-bound
 credential. A valid list replaces membership atomically. A failed fetch keeps
 the last successful list. Plans freeze normalized sources and conditions.
-Scheduled, manual and prefill executions share equivalent in-flight work or
+Scheduled, initial, manual and prefill executions share equivalent in-flight work or
 compatible results. Prefill can address a source before registration without
 expanding another product's visibility.
 
@@ -14,6 +14,19 @@ Center validates submissions and commits accepted sections, settlement and
 receipt together. Retried receipts do not apply results twice.
 
 ## Quota and routing
+
+Each egress group and request class has a persistent eight-grant cycle.
+Prefill has alternate turns. Manual refresh, initial acquisition, scheduled
+work and history backfill each have one of the other turns, in that order.
+An empty turn goes to the highest eligible class. Players uses the Web API
+sampling class, first on unreserved turns and throughout the final two
+minutes of its UTC hour. Within a class, the longest unserved Run goes
+first. A pending prefill can promote its exact shared Work.
+
+Center checks ready paths and remaining requests before selecting a Run.
+Reservation rechecks budgets under lock. Only committed grants advance the
+cycle. No claim cancels active work. A reserved turn bounds service for
+continuously eligible classes, not wall time or individual completion.
 
 Markets and languages are independent of product identity and physical egress.
 Steam uses the configured INTL set. Web content can use Auto. A fixed Web
@@ -98,3 +111,19 @@ incremental polling. Membership changes and aged-out cursors trigger a new
 snapshot. GoFurry projects results and applies its provider-specific cursor in a single
 transaction. Admin owns operator identity, CSRF and audit, then forwards
 supported operations to Center.
+
+## Shared network budgets
+
+A network policy limits one egress group and request class. Each grant also
+books against its assigned account, if any. Account windows are fixed in UTC
+and a daily limit resets at midnight UTC. All classes on the account share
+its balance and cooldown. Concurrency and Worker pacing remain per policy.
+A Steam event page reserves up to two Storefront calls including any News
+lookup. Settlement refunds only explicitly unused calls.
+
+To change an account binding, disable the affected policies while retaining
+their original accounts. Wait until active grants drain, cooldowns end and
+the route has no charges in its current policy window or either account's
+applicable windows. Update each policy using its latest revision and check
+the bindings before re-enabling. A conflict leaves existing grants and
+balances intact. Rebinding does not move past usage.
