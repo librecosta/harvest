@@ -86,7 +86,12 @@ WITH candidates AS (
         AND (CASE WHEN $6::text = '' THEN
             (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($7::text[]))
             ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$8::text,$9::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$6::text,$10::text,i.available_at, coalesce(($11::jsonb->>r.kind)::integer,1))
+        -- With no alternative group the route comparison is always true.
+        -- Evaluate availability once per statement, outside the Work scan.
+        AND (NOT EXISTS (SELECT FROM harvest_v2.network_ready_routes alt
+                WHERE alt.class = $10::text AND alt.egress_group <> $6::text
+                  AND alt.requests_left > 0)
+             OR harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$6::text,$10::text,i.available_at, coalesce(($11::jsonb->>r.kind)::integer,1)))
         AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $6::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
@@ -992,7 +997,12 @@ WITH eligible AS NOT MATERIALIZED (
         AND (CASE WHEN $3::text = '' THEN
             (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($4::text[]))
             ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$5::text,$6::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$3::text,$7::text,i.available_at, coalesce(($8::jsonb->>r.kind)::integer,1))
+        -- With no alternative group the route comparison is always true.
+        -- Evaluate availability once per statement, outside the Work scan.
+        AND (NOT EXISTS (SELECT FROM harvest_v2.network_ready_routes alt
+                WHERE alt.class = $7::text AND alt.egress_group <> $3::text
+                  AND alt.requests_left > 0)
+             OR harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$3::text,$7::text,i.available_at, coalesce(($8::jsonb->>r.kind)::integer,1)))
         AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $3::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
@@ -1018,7 +1028,8 @@ LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
 )
 WHERE r.state = 'running' AND r.window_end > statement_timestamp()
     AND (cardinality($1::text[]) = 0 OR r.kind = ANY($1::text[]))
-    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id))
+    -- Keep this probe correlated so it stops at the first eligible item in this Run.
+    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id OFFSET 0))
 ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
     array_position($2::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
         WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),

@@ -199,7 +199,12 @@ WITH eligible AS NOT MATERIALIZED (
         AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN
             (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
             ELSE harvest_v2.route_scope_matches(r.provider,i.scope,sqlc.arg(route_region)::text,sqlc.arg(route_set)::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at, coalesce((sqlc.arg(request_limits)::jsonb->>r.kind)::integer,1))
+        -- With no alternative group the route comparison is always true.
+        -- Evaluate availability once per statement, outside the Work scan.
+        AND (NOT EXISTS (SELECT FROM harvest_v2.network_ready_routes alt
+                WHERE alt.class = sqlc.arg(route_class)::text AND alt.egress_group <> sqlc.arg(route_group)::text
+                  AND alt.requests_left > 0)
+             OR harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at, coalesce((sqlc.arg(request_limits)::jsonb->>r.kind)::integer,1)))
         AND (r.kind<>'web.http' OR r.plan_id IS NULL OR sqlc.arg(route_group)::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
@@ -225,7 +230,8 @@ LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
 )
 WHERE r.state = 'running' AND r.window_end > statement_timestamp()
     AND (cardinality(sqlc.arg(kinds)::text[]) = 0 OR r.kind = ANY(sqlc.arg(kinds)::text[]))
-    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id))
+    -- Keep this probe correlated so it stops at the first eligible item in this Run.
+    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id OFFSET 0))
 ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
     array_position(sqlc.arg(priority_order)::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
         WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),
@@ -242,7 +248,12 @@ WITH candidates AS (
         AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN
             (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
             ELSE harvest_v2.route_scope_matches(r.provider,i.scope,sqlc.arg(route_region)::text,sqlc.arg(route_set)::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at, coalesce((sqlc.arg(request_limits)::jsonb->>r.kind)::integer,1))
+        -- With no alternative group the route comparison is always true.
+        -- Evaluate availability once per statement, outside the Work scan.
+        AND (NOT EXISTS (SELECT FROM harvest_v2.network_ready_routes alt
+                WHERE alt.class = sqlc.arg(route_class)::text AND alt.egress_group <> sqlc.arg(route_group)::text
+                  AND alt.requests_left > 0)
+             OR harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,sqlc.arg(route_group)::text,sqlc.arg(route_class)::text,i.available_at, coalesce((sqlc.arg(request_limits)::jsonb->>r.kind)::integer,1)))
         AND (r.kind<>'web.http' OR r.plan_id IS NULL OR sqlc.arg(route_group)::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
