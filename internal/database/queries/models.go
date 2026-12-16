@@ -151,6 +151,7 @@ type HarvestV2NetworkPolicy struct {
 	Enabled         bool
 	Revision        int64
 	CooldownUntil   *time.Time
+	DispatchTurn    int64
 }
 
 type HarvestV2NetworkReadyRoute struct {

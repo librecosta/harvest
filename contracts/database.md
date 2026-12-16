@@ -13,6 +13,11 @@ Migration 00005 permits the HK price plan and stores a Steam traversal
 checkpoint per AppID and requested language. Completed walks keep the head
 and coverage flag. Reapply the deployment grants after migrating.
 
+Migration 00006 allows `initial` product requests and `initial` and `backfill`
+Runs. Only active manual event Runs with historical Work are reclassified.
+The dispatch turn belongs to the network policy's group and request class.
+Grant insertion advances it atomically without changing the policy revision.
+
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common

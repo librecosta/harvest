@@ -19,6 +19,15 @@ import (
 
 const maxRequestSources = 40
 
+const (
+	requestLifetime    = 24 * time.Hour
+	ExecutionPrefill   = "prefill"
+	ExecutionManual    = "manual"
+	ExecutionInitial   = "initial"
+	ExecutionScheduled = "scheduled"
+	ExecutionBackfill  = "backfill"
+)
+
 var ErrRequestLimit = errors.New("collection request limit reached")
 var ErrInventoryMember = fmt.Errorf("%w: source is outside the product inventory", ErrInvalid)
 
@@ -108,12 +117,12 @@ func kindSources(kind string, keys []string) []string {
 }
 
 func (input RequestSpec) validate(provider string) ([]string, []string, error) {
-	if input.Execution != "manual" && input.Execution != "prefill" ||
+	if input.Execution != ExecutionManual && input.Execution != ExecutionPrefill && input.Execution != ExecutionInitial ||
 		len(input.SourceKeys) == 0 || len(input.SourceKeys) > maxRequestSources || input.WebContent && provider != "web" {
 		return nil, nil, ErrInvalid
 	}
 	kinds := slices.Clone(input.Kinds)
-	if input.Execution == "prefill" {
+	if input.Execution == ExecutionPrefill {
 		prefill := provider + ".http"
 		if provider == "steam" {
 			prefill = "steam.details"
@@ -131,7 +140,7 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 			return nil, nil, ErrInvalid
 		}
 	}
-	if input.History && (input.Execution != "manual" || !slices.Contains(kinds, "steam.events")) {
+	if input.History && !slices.Contains(kinds, "steam.events") {
 		return nil, nil, ErrInvalid
 	}
 	slices.Sort(kinds)
@@ -167,7 +176,7 @@ func requestScopes(ctx context.Context, q *queries.Queries, provider, kind strin
 		// Backfill both requested languages even if a scheduled plan uses only one.
 		return normalizedRequestScopes(kind, defaultScopes(kind))
 	}
-	if provider == "web" && kind == "web.http" && (input.Execution == "prefill" || input.WebContent) {
+	if provider == "web" && kind == "web.http" && (input.Execution == ExecutionPrefill || input.WebContent) {
 		return []Scope{{}}, nil
 	}
 	data, err := q.CollectionPlanScopes(ctx, queries.CollectionPlanScopesParams{Provider: provider, Kind: kind})
@@ -181,7 +190,7 @@ func requestScopes(ctx context.Context, q *queries.Queries, provider, kind strin
 	if err := json.Unmarshal(data, &scopes); err != nil {
 		return nil, err
 	}
-	if input.Execution != "prefill" || kind != "steam.details" {
+	if input.Execution != ExecutionPrefill || kind != "steam.details" {
 		return normalizedRequestScopes(kind, scopes)
 	}
 	// Reuse the same conditions as the periodic plan where possible. Keep one
@@ -229,7 +238,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 		if count >= 60 {
 			return ErrRequestLimit
 		}
-		if input.Execution == "manual" {
+		if input.Execution != ExecutionPrefill {
 			for _, key := range keys {
 				member, err := q.CollectionRequestMember(ctx, queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
 				if err != nil {
@@ -245,7 +254,7 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 			return err
 		}
 		if err := q.NewCollectionRequest(ctx, queries.NewCollectionRequestParams{
-			ID: id, ProductSourceID: owner, Execution: input.Execution, ExpiresAt: now.Add(24 * time.Hour),
+			ID: id, ProductSourceID: owner, Execution: input.Execution, ExpiresAt: now.Add(requestLifetime),
 		}); err != nil {
 			return err
 		}
@@ -283,7 +292,12 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 	if err != nil {
 		return err
 	}
+	execution := input.Execution
 	start, end := now, now.Add(2*time.Hour)
+	if kind == "steam.events" && input.History {
+		// A background walk can use the request's full retention window.
+		execution, end = ExecutionBackfill, now.Add(requestLifetime)
+	}
 	var slot *time.Time
 	if kind == "steam.players" {
 		start = now.UTC().Truncate(time.Hour)
@@ -291,7 +305,7 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 		slot = &start
 	}
 	run, err := q.CreateCollectionRun(ctx, queries.CreateCollectionRunParams{
-		ID: uuid.NewV7(), Provider: provider, Kind: kind, Execution: input.Execution, Scopes: encoded,
+		ID: uuid.NewV7(), Provider: provider, Kind: kind, Execution: execution, Scopes: encoded,
 		WindowStart: start, WindowEnd: end, SlotAt: slot,
 	})
 	if err != nil {
@@ -307,19 +321,20 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 			return err
 		}
 	}
-	if input.History && kind == "steam.events" {
+	if execution == ExecutionBackfill {
 		for i := range scopes {
 			scopes[i].Window = eventHistoryStart()
 		}
 	}
-	if err := insertWork(ctx, q, run, keys, scopes); err != nil {
+	workCount, err := insertWork(ctx, q, run, keys, scopes)
+	if err != nil {
 		return err
 	}
-	if err := shareWork(ctx, q, run.ID, input.Refresh || input.History && kind == "steam.events", true); err != nil {
+	if err := shareWork(ctx, q, run.ID, input.Refresh || execution == ExecutionBackfill, true); err != nil {
 		return err
 	}
 	if err := q.StartCollectionRun(ctx, queries.StartCollectionRunParams{
-		ID: run.ID, SourceCount: int64(len(keys)), WorkCount: int64(len(keys) * len(scopes)),
+		ID: run.ID, SourceCount: int64(len(keys)), WorkCount: workCount,
 	}); err != nil {
 		return err
 	}
@@ -362,7 +377,7 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 		if providerName == "steam" && work.State == "pending" {
 			work.Scope.EgressRegion, work.Scope.EgressSet = "", "INTL"
 		}
-		if work.State == "pending" {
+		if work.State == "pending" && work.Reason != "retry_delay" {
 			check := queries.CollectionRouteStatusParams{RequestClass: provider.Class(work.Kind), RequestCount: int32(provider.MaxRequestsForKind(work.Kind)), Region: work.Scope.EgressRegion, EgressSet: work.Scope.EgressSet}
 			wait, known := routes[check]
 			if !known {
@@ -386,7 +401,7 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 }
 
 func requestState(items []RequestWork) string {
-	var completed, partial, running, waiting, pending int
+	var completed, partial, running, waiting, pending, expired int
 	for _, item := range items {
 		switch item.State {
 		case "completed":
@@ -399,6 +414,8 @@ func requestState(items []RequestWork) string {
 			waiting++
 		case "pending":
 			pending++
+		case "expired":
+			expired++
 		}
 	}
 	switch {
@@ -412,6 +429,8 @@ func requestState(items []RequestWork) string {
 		return "completed"
 	case completed+partial > 0:
 		return "partial"
+	case expired == len(items) && expired > 0:
+		return "expired"
 	default:
 		return "failed"
 	}
@@ -422,7 +441,7 @@ func (s *Service) Prefill(ctx context.Context, owner uuid.UUID, provider string,
 	if err != nil {
 		return nil, classify(err)
 	}
-	if request.Execution != "prefill" {
+	if request.Execution != ExecutionPrefill {
 		return nil, ErrNotFound
 	}
 	key, err := requestSource(provider, source)

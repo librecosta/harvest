@@ -79,7 +79,7 @@ FROM matched m WHERE i.id = m.id;
 
 -- name: PrioritizeRequestedWork :exec
 UPDATE harvest_v2.run_items original SET requested_at = coalesce(original.requested_at, clock_timestamp())
-WHERE original.state = 'pending' AND original.id IN (
+WHERE original.state IN ('pending','leased') AND original.id IN (
     SELECT shared_work_id FROM harvest_v2.run_items WHERE run_items.run_id = sqlc.arg(run_id)::uuid AND shared_work_id IS NOT NULL
 );
 
@@ -97,7 +97,9 @@ FROM available a WHERE i.id = a.id;
 SELECT i.id, r.id AS run_id, r.kind, i.canonical_source_key, i.scope, (i.shared_work_id IS NOT NULL)::boolean AS reused,
     CASE WHEN coalesce(o.state, i.state) = 'leased' AND coalesce(o.lease_until, i.lease_until) <= clock_timestamp() THEN 'pending'
         WHEN i.state = 'pending' AND o.state IS NOT NULL THEN o.state ELSE i.state END::text AS state,
-    coalesce(i.reason, o.reason, '')::text AS reason,
+    CASE WHEN i.state='pending' AND coalesce(o.state,i.state)='pending'
+              AND coalesce(o.available_at,i.available_at)>statement_timestamp() THEN 'retry_delay'
+         ELSE coalesce(i.reason, o.reason, '') END::text AS reason,
     coalesce(i.started_at, o.started_at) AS started_at,
     coalesce(i.finished_at, o.finished_at) AS finished_at,
     coalesce(g.worker_id,'')::text AS worker, coalesce(g.egress_group,'')::text AS egress_group,
@@ -145,7 +147,9 @@ WHERE id = $1 AND state = 'pending' AND reason IS DISTINCT FROM 'waiting_budget_
 
 -- name: CollectionRouteStatus :one
 WITH configured AS (
-    SELECT n.id, p.requests, a.requests AS account_requests,a.daily_limit
+    SELECT n.id, n.egress_group, p.requests, a.requests AS account_requests,a.daily_limit,
+           w.online_until > statement_timestamp() AS online,
+           greatest(p.cooldown_until,a.cooldown_until) > statement_timestamp() AS cooling
     FROM harvest_v2.network_nodes n
     JOIN harvest_v2.network_workers w ON w.id=n.worker_id AND w.enabled
     JOIN harvest_v2.network_policies p ON p.egress_group=n.egress_group AND p.enabled AND p.class=sqlc.arg(request_class)::text
@@ -161,5 +165,15 @@ SELECT (CASE
     WHEN NOT EXISTS (SELECT FROM configured WHERE requests>=sqlc.arg(request_count)::integer AND
         (coalesce(account_requests,0)=0 OR account_requests>=sqlc.arg(request_count)::integer) AND
         (coalesce(daily_limit,0)=0 OR daily_limit>=sqlc.arg(request_count)::integer)) THEN 'policy_budget_too_small'
+    WHEN NOT EXISTS (SELECT FROM configured WHERE online) THEN 'waiting_worker'
+    WHEN NOT EXISTS (SELECT FROM configured WHERE online AND cooling IS NOT TRUE) THEN 'waiting_cooldown'
+    WHEN EXISTS (SELECT FROM harvest_v2.network_ready_routes r JOIN configured c ON r.node_id=c.id
+        WHERE r.class=sqlc.arg(request_class)::text) THEN 'waiting_budget'
+    WHEN EXISTS (
+        SELECT FROM configured c JOIN harvest_v2.network_grants g ON g.egress_group=c.egress_group
+        JOIN harvest_v2.run_items i ON i.id=g.work_id JOIN harvest_v2.collection_runs run ON run.id=i.run_id
+        WHERE g.class=sqlc.arg(request_class)::text AND g.settled_at IS NULL AND g.expires_at>statement_timestamp()
+          AND run.execution='backfill'
+    ) THEN 'waiting_backfill'
     ELSE 'waiting_budget_or_node'
 END)::text AS reason;

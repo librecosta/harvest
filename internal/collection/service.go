@@ -190,7 +190,7 @@ func (s *Service) RunNow(ctx context.Context, planID uuid.UUID) (Run, error) {
 				return err
 			}
 		}
-		run, err = createRun(ctx, q, plan, slot, start, end, "manual")
+		run, err = createRun(ctx, q, plan, slot, start, end, ExecutionManual)
 		return err
 	})
 	if err != nil {
@@ -237,7 +237,7 @@ func (s *Service) scheduleDue(ctx context.Context) (bool, error) {
 		case errors.Is(err, pgx.ErrNoRows):
 			_, err = q.CollectionRunAtSlot(ctx, queries.CollectionRunAtSlotParams{PlanID: plan.ID, SlotAt: &slot})
 			if errors.Is(err, pgx.ErrNoRows) {
-				_, err = createRun(ctx, q, plan, &slot, slot, next, "scheduled")
+				_, err = createRun(ctx, q, plan, &slot, slot, next, ExecutionScheduled)
 			}
 			if err != nil {
 				return err

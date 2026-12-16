@@ -38,6 +38,13 @@ func TestNativeOnDemandWorkSharing(t *testing.T) {
 	}
 
 	players := collection.RequestSpec{Execution: "manual", SourceKeys: []string{"620", "620"}, Kinds: []string{"steam.players"}}
+	for _, intent := range []string{"initial", "prefill", "backfill", "scheduled"} {
+		input := players
+		input.Execution = intent
+		if _, err := service.RequestCollection(ctx, owner, "steam", input); !errors.Is(err, collection.ErrInvalid) {
+			t.Fatalf("%s bypassed inventory or operation constraints: %v", intent, err)
+		}
+	}
 	if _, err := service.RequestCollection(ctx, owner, "steam", players); !errors.Is(err, collection.ErrInvalid) {
 		t.Fatalf("unregistered manual source accepted: %v", err)
 	}

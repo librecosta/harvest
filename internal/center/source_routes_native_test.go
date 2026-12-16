@@ -390,6 +390,62 @@ func TestNativeSourceRouting(t *testing.T) {
 	if observedRegions != "CN,HK,US" {
 		t.Fatalf("fixed observations lost actual regional evidence: %s", observedRegions)
 	}
+
+	// Exercise one full Storefront rotation with a live prefill queue. The
+	// matching original, not the shared alias, must receive the reservation.
+	mustExec("UPDATE harvest_v2.network_policies SET enabled=false WHERE egress_group=$1 AND class='steam_storefront'", hk.group)
+	mustExec(`UPDATE harvest_v2.network_policies SET dispatch_turn=0,requests=30,burst=2
+		WHERE egress_group=$1 AND class='steam_storefront'`, us.group)
+	mustExec("INSERT INTO harvest_v2.source_members(product_source_id,canonical_source_key) VALUES ($1,'620')", steam)
+	initial, err := a.collection.RequestCollection(ctx, steam, "steam", collection.RequestSpec{
+		Execution: "initial", SourceKeys: []string{"620"}, Kinds: []string{"steam.events", "steam.details"}, History: true,
+	})
+	must(err)
+	prefill, err := a.collection.RequestCollection(ctx, steam, "steam", collection.RequestSpec{
+		Execution: "prefill", SourceKeys: []string{"620", "621", "622", "623", "624", "625"},
+	})
+	must(err)
+	for turn := range 8 {
+		work := claim(us)
+		if len(work) != 1 {
+			t.Fatalf("turn %d: missing Storefront assignment", turn)
+		}
+		got := work[0].Work
+		if turn == 0 && (got.CanonicalSourceKey != "620" || got.RunID != initial.Items[0].RunID) {
+			t.Fatal("prefill failed to promote the shared original")
+		}
+		if (got.Kind == "steam.events") != (turn == 7) {
+			t.Fatalf("unexpected dispatch on turn %d: %s", turn, got.Kind)
+		}
+		if turn == 7 {
+			queued, err := a.collection.GetCollectionRequest(ctx, steam, "steam", prefill.ID)
+			must(err)
+			if queued.Items[len(queued.Items)-1].Reason != "waiting_backfill" {
+				t.Fatal("missing background grant diagnostic")
+			}
+		}
+		submitFailure(us, work[0], "source_missing", "")
+	}
+	// A two-call history page cannot consume a one-call remainder. A failed
+	// poll while cooling must leave the reserved turn intact.
+	mustExec(`UPDATE harvest_v2.network_policies SET dispatch_turn=15,requests=1,burst=1,window_seconds=1,
+		cooldown_until=now()+interval '5 minutes' WHERE egress_group=$1 AND class='steam_storefront'`, us.group)
+	if len(claim(us)) != 0 {
+		t.Fatal("claimed during cooldown")
+	}
+	mustExec(`UPDATE harvest_v2.network_policies SET cooldown_until=NULL WHERE egress_group=$1 AND class='steam_storefront'`, us.group)
+	mustExec(`UPDATE harvest_v2.network_grants SET reserved_at=reserved_at-interval '2 minutes'
+		WHERE egress_group=$1 AND class='steam_storefront' AND settled_at IS NOT NULL`, us.group)
+	work := claim(us)
+	if len(work) != 1 || work[0].Work.Kind != "steam.details" {
+		t.Fatal("an unaffordable history page blocked one-call work")
+	}
+	submitFailure(us, work[0], "source_missing", "")
+	var turn int64
+	must(pool.QueryRow(ctx, "SELECT dispatch_turn FROM harvest_v2.network_policies WHERE egress_group=$1 AND class='steam_storefront'", us.group).Scan(&turn))
+	if turn != 16 {
+		t.Fatalf("empty poll consumed a turn: %d", turn)
+	}
 }
 
 type routingHTTPFixture struct{}

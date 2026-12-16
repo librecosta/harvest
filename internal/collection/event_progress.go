@@ -34,6 +34,25 @@ func saveWalk(ctx context.Context, q *queries.Queries, p queries.HarvestV2SteamE
 	return q.SaveSteamProgress(ctx, queries.SaveSteamProgressParams{AppID: p.AppID, Language: p.Language, Head: p.Head, Complete: p.Complete, WorkID: p.WorkID, Checkpoint: data})
 }
 
+// A resume skips completed siblings. An explicit new walk of a fully
+// covered source still checks both languages.
+func completedHistoryLanguages(ctx context.Context, q *queries.Queries, app string) (map[string]bool, error) {
+	rows, err := q.SteamProgressStatus(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	complete := make(map[string]bool)
+	resuming := false
+	for _, row := range rows {
+		resuming = resuming || row.Unfinished
+		complete[row.Language] = row.Complete && !row.Unfinished
+	}
+	if !resuming {
+		return nil, nil
+	}
+	return complete, nil
+}
+
 func beginEventHistory(ctx context.Context, q *queries.Queries, app, lang string, id uuid.UUID) (provider.EventWindow, error) {
 	key := queries.EnsureSteamProgressParams{AppID: app, Language: lang}
 	if err := q.EnsureSteamProgress(ctx, key); err != nil {
@@ -54,7 +73,7 @@ func beginEventHistory(ctx context.Context, q *queries.Queries, app, lang string
 		}
 		for _, row := range rows {
 			if row.Language == lang && row.Active {
-				// An active manual page is shared by the normal work matcher.
+				// An active page is shared by the normal work matcher.
 				if w.Window.History || w.Verify != "" {
 					return w.Window, nil
 				}

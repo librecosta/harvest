@@ -400,6 +400,39 @@ func TestNativeV2Center(t *testing.T) {
 		t.Fatalf("inventory reads for three accepted requests: explicit=%d on demand=%d", before, after)
 	}
 	t.Logf("bulk intake: %d → %d inventory reads for three accepted collection requests", before, after)
+
+	endpoint := product + "/collection-requests"
+	request("POST", endpoint, productTokenINTL, map[string]any{"execution": "manual", "priority": "prefill",
+		"source_keys": keys, "kinds": []string{"steam.price"}}, nil, 400)
+	var initial collection.CollectionRequest
+	request("POST", endpoint, productTokenINTL, collection.RequestSpec{
+		Execution: "initial", SourceKeys: keys[:1], Kinds: []string{"steam.details", "steam.events"}, History: true,
+	}, &initial, 202)
+	// The configured details plan has one scope. Backfill still requests both languages.
+	if initial.Execution != "initial" || len(initial.Items) != 3 {
+		t.Fatalf("unexpected initial collection: %+v", initial)
+	}
+	for _, item := range initial.Items {
+		run, err := scheduler.GetRun(ctx, item.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent, window := "initial", 2*time.Hour
+		if item.Kind == "steam.events" {
+			intent, window = "backfill", 24*time.Hour
+		}
+		if run.Execution != intent || run.WindowEnd.Sub(run.WindowStart) != window {
+			t.Fatalf("wrong intent or deadline for %s: %+v", item.Kind, run)
+		}
+		var diagnostic struct {
+			Priority string       `json:"priority_class"`
+			Reasons  []workReason `json:"reasons"`
+		}
+		request("GET", management+"/runs/"+item.RunID.String()+"/diagnostics", ops, nil, &diagnostic, 200)
+		if diagnostic.Priority != intent || len(diagnostic.Reasons) != 1 || diagnostic.Reasons[0].Reason != "no_eligible_egress" {
+			t.Fatalf("unexpected queue diagnostics: %+v", diagnostic)
+		}
+	}
 }
 
 type playersFixture struct{}

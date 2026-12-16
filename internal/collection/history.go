@@ -77,7 +77,7 @@ func (filter RunHistoryFilter) query() (queries.ListRunHistoryParams, error) {
 	}
 	switch filter.Execution {
 	case "":
-	case "scheduled", "manual", "prefill":
+	case ExecutionScheduled, ExecutionManual, ExecutionPrefill, ExecutionInitial, ExecutionBackfill:
 		q.Execution = &filter.Execution
 	default:
 		return q, ErrInvalid

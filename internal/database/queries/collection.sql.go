@@ -80,27 +80,28 @@ const claimCollectionWork = `-- name: ClaimCollectionWork :many
 WITH candidates AS (
     SELECT i.id FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
     WHERE i.run_id = $4::uuid AND r.state = 'running' AND r.window_end > clock_timestamp()
+        AND ($5::uuid IS NULL OR i.id = $5::uuid)
         AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
-        AND (CASE WHEN $5::text = '' THEN
-            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($6::text[]))
-            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$7::text,$8::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$5::text,$9::text,i.available_at, coalesce(($10::jsonb->>r.kind)::integer,1))
-        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $5::text='' OR NOT EXISTS (
+        AND (CASE WHEN $6::text = '' THEN
+            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($7::text[]))
+            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$8::text,$9::text) END)
+        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$6::text,$10::text,i.available_at, coalesce(($11::jsonb->>r.kind)::integer,1))
+        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $6::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
               AND o.state='leased' AND o.lease_until>clock_timestamp() AND g.settled_at IS NULL AND g.expires_at>clock_timestamp()
               AND (i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
-                OR g.egress_group=$5::text AND g.region=$7::text)
+                OR g.egress_group=$6::text AND g.region=$8::text)
         ))
         AND (i.attempt_limit IS NULL OR (SELECT count(*) FROM harvest_v2.network_grants g WHERE g.work_id=i.id
              AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=clock_timestamp())) < i.attempt_limit)
         AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
             WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
     ORDER BY (i.requested_at IS NULL AND i.available_at > clock_timestamp() - interval '2 minutes'),
-        harvest_v2.source_route_rank(r.provider,i.canonical_source_key,r.kind,i.scope,$5::text),
+        harvest_v2.source_route_rank(r.provider,i.canonical_source_key,r.kind,i.scope,$6::text),
         (r.kind='web.http' AND i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL),
-        i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT $11::integer FOR UPDATE OF i SKIP LOCKED
+        i.prior_success_at NULLS FIRST, i.available_at, i.id LIMIT $12::integer FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = $1::uuid, lease_owner = $2::text,
     lease_generation = i.lease_generation + 1,
@@ -115,6 +116,7 @@ type ClaimCollectionWorkParams struct {
 	LeaseOwner    string
 	LeaseSeconds  int32
 	RunID         uuid.UUID
+	PromotedID    *uuid.UUID
 	RouteGroup    string
 	EgressRegions []string
 	RouteRegion   string
@@ -130,6 +132,7 @@ func (q *Queries) ClaimCollectionWork(ctx context.Context, arg ClaimCollectionWo
 		arg.LeaseOwner,
 		arg.LeaseSeconds,
 		arg.RunID,
+		arg.PromotedID,
 		arg.RouteGroup,
 		arg.EgressRegions,
 		arg.RouteRegion,
@@ -259,33 +262,38 @@ func (q *Queries) CollectionRunProgress(ctx context.Context, runID uuid.UUID) (C
 }
 
 const collectionRunReasons = `-- name: CollectionRunReasons :many
-WITH configured AS MATERIALIZED (
-    SELECT DISTINCT n.region,n.egress_set FROM harvest_v2.network_nodes n
-    JOIN harvest_v2.network_workers w ON w.id=n.worker_id
-    JOIN harvest_v2.network_policies p ON p.egress_group=n.egress_group
-    WHERE n.enabled AND w.enabled AND p.enabled AND p.class=$1
-), statuses AS (
-    SELECT i.state, CASE WHEN i.state='pending' AND NOT EXISTS (
-        SELECT 1 FROM configured c WHERE harvest_v2.route_scope_matches(r.provider,i.scope,c.region,c.egress_set)
-    ) THEN 'no_eligible_egress' ELSE coalesce(i.reason,'') END AS reason
-    FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id=i.run_id WHERE i.run_id=$2
+WITH statuses AS (
+    SELECT i.state,
+        CASE WHEN i.state <> 'pending' THEN coalesce(i.reason,'')
+             WHEN r.window_end <= statement_timestamp() THEN 'window_closed'
+             WHEN original.state='leased' AND original.lease_until > statement_timestamp() THEN 'waiting_shared_work'
+             WHEN original.state IN ('completed','partial','failed','expired','cancelled') THEN 'waiting_shared_work'
+             WHEN coalesce(original.available_at,i.available_at) > statement_timestamp() THEN 'retry_delay'
+             ELSE '' END AS reason,
+        CASE WHEN i.state='pending' AND r.provider='web' THEN coalesce(i.scope->>'egress_region','') ELSE '' END AS region,
+        CASE WHEN i.state<>'pending' THEN '' WHEN r.provider='steam' THEN 'INTL'
+             ELSE coalesce(i.scope->>'egress_set','') END AS egress_set,
+        CASE WHEN i.state='pending' THEN greatest(i.available_at,original.available_at) END AS ready_since
+    FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id=i.run_id
+    LEFT JOIN harvest_v2.run_items original ON original.id=i.shared_work_id
+    WHERE i.run_id=$1
 )
-SELECT state,reason::text,count(*) AS count FROM statuses GROUP BY state,reason ORDER BY state,reason
+SELECT state, reason::text, region::text, egress_set::text, count(*) AS count,
+    greatest(0,extract(epoch FROM statement_timestamp() - min(ready_since)))::bigint AS wait_seconds
+FROM statuses GROUP BY state,reason,region,egress_set ORDER BY state,reason
 `
 
-type CollectionRunReasonsParams struct {
-	RequestClass string
-	RunID        uuid.UUID
-}
-
 type CollectionRunReasonsRow struct {
-	State  string
-	Reason string
-	Count  int64
+	State       string
+	Reason      string
+	Region      string
+	EgressSet   string
+	Count       int64
+	WaitSeconds int64
 }
 
-func (q *Queries) CollectionRunReasons(ctx context.Context, arg CollectionRunReasonsParams) ([]CollectionRunReasonsRow, error) {
-	rows, err := q.db.Query(ctx, collectionRunReasons, arg.RequestClass, arg.RunID)
+func (q *Queries) CollectionRunReasons(ctx context.Context, runID uuid.UUID) ([]CollectionRunReasonsRow, error) {
+	rows, err := q.db.Query(ctx, collectionRunReasons, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +301,14 @@ func (q *Queries) CollectionRunReasons(ctx context.Context, arg CollectionRunRea
 	items := []CollectionRunReasonsRow{}
 	for rows.Next() {
 		var i CollectionRunReasonsRow
-		if err := rows.Scan(&i.State, &i.Reason, &i.Count); err != nil {
+		if err := rows.Scan(
+			&i.State,
+			&i.Reason,
+			&i.Region,
+			&i.EgressSet,
+			&i.Count,
+			&i.WaitSeconds,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -498,6 +513,30 @@ func (q *Queries) CreateCollectionRun(ctx context.Context, arg CreateCollectionR
 		&i.PartialCount,
 		&i.Execution,
 	)
+	return i, err
+}
+
+const dispatchCapacity = `-- name: DispatchCapacity :one
+SELECT p.dispatch_turn, route.requests_left::bigint AS remaining
+FROM harvest_v2.network_ready_routes route
+JOIN harvest_v2.network_policies p USING (egress_group, class)
+WHERE route.node_id = $1 AND route.class = $2
+`
+
+type DispatchCapacityParams struct {
+	NodeID uuid.UUID
+	Class  string
+}
+
+type DispatchCapacityRow struct {
+	DispatchTurn int64
+	Remaining    int64
+}
+
+func (q *Queries) DispatchCapacity(ctx context.Context, arg DispatchCapacityParams) (DispatchCapacityRow, error) {
+	row := q.db.QueryRow(ctx, dispatchCapacity, arg.NodeID, arg.Class)
+	var i DispatchCapacityRow
+	err := row.Scan(&i.DispatchTurn, &i.Remaining)
 	return i, err
 }
 
@@ -945,38 +984,51 @@ func (q *Queries) NextDueCollectionPlan(ctx context.Context) (HarvestV2Collectio
 }
 
 const pickCollectionRun = `-- name: PickCollectionRun :one
-SELECT r.id, r.provider, r.kind, r.window_start, r.window_end FROM harvest_v2.collection_runs r
-WHERE r.state = 'running' AND r.window_end > clock_timestamp()
-    AND (cardinality($1::text[]) = 0 OR r.kind = ANY($1::text[]))
-    AND EXISTS (
-    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
-        AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
-        AND (CASE WHEN $2::text = '' THEN
-            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($3::text[]))
-            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$4::text,$5::text) END)
-        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$2::text,$6::text,i.available_at, coalesce(($7::jsonb->>r.kind)::integer,1))
-        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $2::text='' OR NOT EXISTS (
+WITH eligible AS NOT MATERIALIZED (
+    SELECT i.id, i.run_id, i.requested_at FROM harvest_v2.run_items i
+    JOIN harvest_v2.collection_runs r ON r.id=i.run_id
+    WHERE i.shared_work_id IS NULL AND i.available_at <= statement_timestamp()
+        AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= statement_timestamp()))
+        AND (CASE WHEN $3::text = '' THEN
+            (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY($4::text[]))
+            ELSE harvest_v2.route_scope_matches(r.provider,i.scope,$5::text,$6::text) END)
+        AND harvest_v2.route_allows_work(r.provider,i.canonical_source_key,r.kind,i.scope,$3::text,$7::text,i.available_at, coalesce(($8::jsonb->>r.kind)::integer,1))
+        AND (r.kind<>'web.http' OR r.plan_id IS NULL OR $3::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
-              AND o.state='leased' AND o.lease_until>clock_timestamp() AND g.settled_at IS NULL AND g.expires_at>clock_timestamp()
+              AND o.state='leased' AND o.lease_until>statement_timestamp() AND g.settled_at IS NULL AND g.expires_at>statement_timestamp()
               AND (i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
-                OR g.egress_group=$2::text AND g.region=$4::text)
+                OR g.egress_group=$3::text AND g.region=$5::text)
         ))
         AND (i.attempt_limit IS NULL OR (SELECT count(*) FROM harvest_v2.network_grants g WHERE g.work_id=i.id
-             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=clock_timestamp())) < i.attempt_limit)
+             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=statement_timestamp())) < i.attempt_limit)
         AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
-ORDER BY coalesce((
-    SELECT max(gr.last_claim_at) FROM harvest_v2.collection_runs gr
-    WHERE gr.state = 'running' AND (gr.plan_id IS NULL) = (r.plan_id IS NULL)
-        AND gr.window_end > clock_timestamp()
-), '-infinity'::timestamptz),
-    least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
+            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
+)
+SELECT r.id, r.provider, r.kind, r.window_start, r.window_end, promoted.id AS promoted_id
+FROM harvest_v2.collection_runs r
+LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
+    -- A prefill waiting on shared work promotes only the matching original.
+    SELECT e.id FROM eligible e
+    JOIN harvest_v2.run_items alias ON alias.shared_work_id=e.id
+    JOIN harvest_v2.collection_runs demand ON demand.id=alias.run_id
+    WHERE e.run_id=r.id AND e.requested_at IS NOT NULL AND alias.state='pending'
+      AND demand.execution='prefill' AND demand.state='running' AND demand.window_end>statement_timestamp()
+    ORDER BY e.requested_at, e.id LIMIT 1
+)
+WHERE r.state = 'running' AND r.window_end > statement_timestamp()
+    AND (cardinality($1::text[]) = 0 OR r.kind = ANY($1::text[]))
+    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id))
+ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
+    array_position($2::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
+        WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),
+    coalesce(r.last_claim_at, r.created_at), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
 `
 
 type PickCollectionRunParams struct {
 	Kinds         []string
+	PriorityOrder []string
 	RouteGroup    string
 	EgressRegions []string
 	RouteRegion   string
@@ -991,11 +1043,13 @@ type PickCollectionRunRow struct {
 	Kind        string
 	WindowStart time.Time
 	WindowEnd   time.Time
+	PromotedID  *uuid.UUID
 }
 
 func (q *Queries) PickCollectionRun(ctx context.Context, arg PickCollectionRunParams) (PickCollectionRunRow, error) {
 	row := q.db.QueryRow(ctx, pickCollectionRun,
 		arg.Kinds,
+		arg.PriorityOrder,
 		arg.RouteGroup,
 		arg.EgressRegions,
 		arg.RouteRegion,
@@ -1010,6 +1064,7 @@ func (q *Queries) PickCollectionRun(ctx context.Context, arg PickCollectionRunPa
 		&i.Kind,
 		&i.WindowStart,
 		&i.WindowEnd,
+		&i.PromotedID,
 	)
 	return i, err
 }

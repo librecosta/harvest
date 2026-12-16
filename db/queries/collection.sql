@@ -83,18 +83,25 @@ SELECT count(*) FILTER (WHERE state = 'completed') AS completed,
 FROM harvest_v2.run_items WHERE run_id = $1;
 
 -- name: CollectionRunReasons :many
-WITH configured AS MATERIALIZED (
-    SELECT DISTINCT n.region,n.egress_set FROM harvest_v2.network_nodes n
-    JOIN harvest_v2.network_workers w ON w.id=n.worker_id
-    JOIN harvest_v2.network_policies p ON p.egress_group=n.egress_group
-    WHERE n.enabled AND w.enabled AND p.enabled AND p.class=sqlc.arg(request_class)
-), statuses AS (
-    SELECT i.state, CASE WHEN i.state='pending' AND NOT EXISTS (
-        SELECT 1 FROM configured c WHERE harvest_v2.route_scope_matches(r.provider,i.scope,c.region,c.egress_set)
-    ) THEN 'no_eligible_egress' ELSE coalesce(i.reason,'') END AS reason
-    FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id=i.run_id WHERE i.run_id=sqlc.arg(run_id)
+WITH statuses AS (
+    SELECT i.state,
+        CASE WHEN i.state <> 'pending' THEN coalesce(i.reason,'')
+             WHEN r.window_end <= statement_timestamp() THEN 'window_closed'
+             WHEN original.state='leased' AND original.lease_until > statement_timestamp() THEN 'waiting_shared_work'
+             WHEN original.state IN ('completed','partial','failed','expired','cancelled') THEN 'waiting_shared_work'
+             WHEN coalesce(original.available_at,i.available_at) > statement_timestamp() THEN 'retry_delay'
+             ELSE '' END AS reason,
+        CASE WHEN i.state='pending' AND r.provider='web' THEN coalesce(i.scope->>'egress_region','') ELSE '' END AS region,
+        CASE WHEN i.state<>'pending' THEN '' WHEN r.provider='steam' THEN 'INTL'
+             ELSE coalesce(i.scope->>'egress_set','') END AS egress_set,
+        CASE WHEN i.state='pending' THEN greatest(i.available_at,original.available_at) END AS ready_since
+    FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id=i.run_id
+    LEFT JOIN harvest_v2.run_items original ON original.id=i.shared_work_id
+    WHERE i.run_id=$1
 )
-SELECT state,reason::text,count(*) AS count FROM statuses GROUP BY state,reason ORDER BY state,reason;
+SELECT state, reason::text, region::text, egress_set::text, count(*) AS count,
+    greatest(0,extract(epoch FROM statement_timestamp() - min(ready_since)))::bigint AS wait_seconds
+FROM statuses GROUP BY state,reason,region,egress_set ORDER BY state,reason;
 
 -- name: CollectionRunRequests :one
 SELECT count(*) AS grants, coalesce(sum(g.used), 0)::bigint AS used,
@@ -177,13 +184,18 @@ UPDATE harvest_v2.collection_runs r SET state = 'finished', finished_at = clock_
                   ELSE 'failed' END
 FROM tally WHERE r.id = sqlc.arg(run_id)::uuid AND r.state <> 'finished' AND tally.active = 0;
 
+-- name: DispatchCapacity :one
+SELECT p.dispatch_turn, route.requests_left::bigint AS remaining
+FROM harvest_v2.network_ready_routes route
+JOIN harvest_v2.network_policies p USING (egress_group, class)
+WHERE route.node_id = $1 AND route.class = $2;
+
 -- name: PickCollectionRun :one
-SELECT r.id, r.provider, r.kind, r.window_start, r.window_end FROM harvest_v2.collection_runs r
-WHERE r.state = 'running' AND r.window_end > clock_timestamp()
-    AND (cardinality(sqlc.arg(kinds)::text[]) = 0 OR r.kind = ANY(sqlc.arg(kinds)::text[]))
-    AND EXISTS (
-    SELECT 1 FROM harvest_v2.run_items i WHERE i.run_id = r.id AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
-        AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
+WITH eligible AS NOT MATERIALIZED (
+    SELECT i.id, i.run_id, i.requested_at FROM harvest_v2.run_items i
+    JOIN harvest_v2.collection_runs r ON r.id=i.run_id
+    WHERE i.shared_work_id IS NULL AND i.available_at <= statement_timestamp()
+        AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= statement_timestamp()))
         AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN
             (coalesce(i.scope->>'egress_region','') = '' OR i.scope->>'egress_region' = ANY(sqlc.arg(egress_regions)::text[]))
             ELSE harvest_v2.route_scope_matches(r.provider,i.scope,sqlc.arg(route_region)::text,sqlc.arg(route_set)::text) END)
@@ -191,26 +203,40 @@ WHERE r.state = 'running' AND r.window_end > clock_timestamp()
         AND (r.kind<>'web.http' OR r.plan_id IS NULL OR sqlc.arg(route_group)::text='' OR NOT EXISTS (
             SELECT 1 FROM harvest_v2.run_items o JOIN harvest_v2.network_grants g ON g.work_id=o.id AND g.generation=o.lease_generation
             WHERE o.run_id=i.run_id AND o.id<>i.id AND o.canonical_source_key=i.canonical_source_key
-              AND o.state='leased' AND o.lease_until>clock_timestamp() AND g.settled_at IS NULL AND g.expires_at>clock_timestamp()
+              AND o.state='leased' AND o.lease_until>statement_timestamp() AND g.settled_at IS NULL AND g.expires_at>statement_timestamp()
               AND (i.scope->>'egress_region' IS NULL AND i.scope->>'egress_set' IS NULL
                 OR g.egress_group=sqlc.arg(route_group)::text AND g.region=sqlc.arg(route_region)::text)
         ))
         AND (i.attempt_limit IS NULL OR (SELECT count(*) FROM harvest_v2.network_grants g WHERE g.work_id=i.id
-             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=clock_timestamp())) < i.attempt_limit)
+             AND (g.used>0 OR g.settled_at IS NULL AND g.expires_at<=statement_timestamp())) < i.attempt_limit)
         AND EXISTS (SELECT 1 FROM harvest_v2.run_sources s JOIN harvest_v2.product_sources p ON p.id = s.product_source_id
-            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL))
-ORDER BY coalesce((
-    SELECT max(gr.last_claim_at) FROM harvest_v2.collection_runs gr
-    WHERE gr.state = 'running' AND (gr.plan_id IS NULL) = (r.plan_id IS NULL)
-        AND gr.window_end > clock_timestamp()
-), '-infinity'::timestamptz),
-    least(r.window_end, coalesce(r.last_claim_at, r.created_at) + interval '2 minutes'), r.window_end, r.id
+            WHERE s.run_id = i.run_id AND s.canonical_source_key = i.canonical_source_key AND p.revoked_at IS NULL)
+)
+SELECT r.id, r.provider, r.kind, r.window_start, r.window_end, promoted.id AS promoted_id
+FROM harvest_v2.collection_runs r
+LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
+    -- A prefill waiting on shared work promotes only the matching original.
+    SELECT e.id FROM eligible e
+    JOIN harvest_v2.run_items alias ON alias.shared_work_id=e.id
+    JOIN harvest_v2.collection_runs demand ON demand.id=alias.run_id
+    WHERE e.run_id=r.id AND e.requested_at IS NOT NULL AND alias.state='pending'
+      AND demand.execution='prefill' AND demand.state='running' AND demand.window_end>statement_timestamp()
+    ORDER BY e.requested_at, e.id LIMIT 1
+)
+WHERE r.state = 'running' AND r.window_end > statement_timestamp()
+    AND (cardinality(sqlc.arg(kinds)::text[]) = 0 OR r.kind = ANY(sqlc.arg(kinds)::text[]))
+    AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id))
+ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
+    array_position(sqlc.arg(priority_order)::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
+        WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),
+    coalesce(r.last_claim_at, r.created_at), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED;
 
 -- name: ClaimCollectionWork :many
 WITH candidates AS (
     SELECT i.id FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
     WHERE i.run_id = sqlc.arg(run_id)::uuid AND r.state = 'running' AND r.window_end > clock_timestamp()
+        AND (sqlc.narg(promoted_id)::uuid IS NULL OR i.id = sqlc.narg(promoted_id)::uuid)
         AND i.shared_work_id IS NULL AND i.available_at <= clock_timestamp()
         AND (i.state = 'pending' OR (i.state = 'leased' AND i.lease_until <= clock_timestamp()))
         AND (CASE WHEN sqlc.arg(route_group)::text = '' THEN

@@ -121,6 +121,10 @@ SELECT coalesce(sum(latency_millis) / nullif(sum(used), 0), 0)::bigint FROM harv
 WHERE egress_group = $1 AND class = $2 AND settled_at > sqlc.arg(after)::timestamptz AND latency_millis > 0;
 
 -- name: CreateNetworkGrant :one
+WITH advance AS (
+    UPDATE harvest_v2.network_policies SET dispatch_turn = dispatch_turn + 1
+    WHERE egress_group = $9 AND class = $10
+)
 INSERT INTO harvest_v2.network_grants (id, work_id, lease_id, generation, worker_id, boot_id, node_id, region,
     egress_group, class, account_id, requests, slots, policy, advertisement, reserved_at, expires_at, egress_set, request_until)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *;
