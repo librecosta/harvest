@@ -170,4 +170,9 @@ func TestNativeV2CenterAndTwoWorkers(t *testing.T) {
 	if err != nil || len(participants) != 2 || run.State != "finished" || run.SourceCount != 2 || run.CompletedCount != 2 || run.FailedCount != 0 {
 		t.Fatalf("native two-Worker Run did not complete both sources: %+v, participants=%d, error=%v", run, len(participants), err)
 	}
+	var recorded int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM harvest_v2.network_grants
+        WHERE class='steam_web_api' AND used=1 AND settled_at IS NOT NULL AND diagnostics->>'http_status'='200'`).Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatalf("expected both settled Players requests to retain their HTTP status: count=%d, err=%v", recorded, err)
+	}
 }

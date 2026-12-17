@@ -18,6 +18,7 @@ type RoundTrip struct {
 }
 
 type Usage struct {
+	HTTPStatus   int
 	Outcome      string
 	FailureStage string
 	RetryAfter   time.Duration
@@ -98,7 +99,7 @@ func (e *Executor) execute(ctx context.Context, op Operation, task SourceRequest
 					e.mu.Unlock()
 				}
 			}
-			complete(Usage{Outcome: usage.Outcome, FailureStage: usage.FailureStage, RetryAfter: usage.RetryAfter, Latency: time.Since(start), Bytes: usage.Bytes})
+			complete(Usage{HTTPStatus: usage.HTTPStatus, Outcome: usage.Outcome, FailureStage: usage.FailureStage, RetryAfter: usage.RetryAfter, Latency: time.Since(start), Bytes: usage.Bytes})
 		}}, nil
 	}
 	session := e.pool.Session(ctx, options.Plan, *op.Network, op.Kind, options.RequestTimeout, admit, target)

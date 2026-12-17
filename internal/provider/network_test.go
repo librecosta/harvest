@@ -66,7 +66,7 @@ func TestExecutorLocalAdmissionAndRedirectBoundary(t *testing.T) {
 			return nil, egress.ErrDeferred
 		}
 		return func(usage Usage) {
-			if usage.Outcome != "success" {
+			if usage.Outcome != "success" || usage.HTTPStatus != http.StatusFound {
 				t.Errorf("unexpected usage %+v", usage)
 			}
 		}, nil

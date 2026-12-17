@@ -275,6 +275,24 @@ func TestNativeV2Center(t *testing.T) {
 	if len(joined.Entries) != 1 || joined.Entries[0].SourceKey != "1145360" {
 		t.Fatalf("new member did not immediately see pre-existing current result: %+v", joined)
 	}
+	// A changed registration must not authorize a removed key, even if its
+	// deltas are retained. A new snapshot can still resume the previous position.
+	changed := details("1145360")
+	changed.Data = jsontext.Value(`{"title":"new"}`)
+	changed.ObservedAt = now.Add(2 * time.Second)
+	write(changed)
+	var resumed, history results.Page
+	request("GET", snapshots+"?resume="+page.Cursor, productTokenCN, nil, &resumed, 200)
+	if resumed.ResumePosition != page.Position || resumed.ResumeCursor == "" || resumed.Position <= resumed.ResumePosition {
+		t.Fatal("missing coverage boundary")
+	}
+	request("GET", increment+"?after="+resumed.ResumeCursor, productTokenCN, nil, &history, 200)
+	if len(history.Entries) != 1 || history.Entries[0].SourceKey != "1145360" || history.Position != resumed.Position {
+		t.Fatal("wrong visible interval")
+	}
+	request("GET", snapshots+"?resume="+other.Cursor, productTokenCN, nil, nil, 410)
+	request("GET", snapshots+"?resume=bad", productTokenCN, nil, nil, 400)
+	request("GET", snapshots+"?page="+page.NextPage+"&resume="+page.Cursor, productTokenCN, nil, nil, 410)
 	cnInventory.Store(`{"app_ids":[]}`)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
 	var empty results.Page
@@ -293,6 +311,12 @@ func TestNativeV2Center(t *testing.T) {
 	request("POST", management+"/product-sources/"+cn.ID.String()+"/revoke", ops,
 		map[string]int64{"revision": cn.Revision}, nil, 200)
 	request("GET", snapshots, productTokenCN, nil, nil, 403)
+	request("GET", snapshots+"?resume="+page.Cursor, productTokenCN, nil, nil, 403)
+	var truncated results.Page
+	request("GET", snapshots+"?resume="+other.Cursor, productTokenINTL, nil, &truncated, 200)
+	if truncated.ResumePosition != truncated.RetainedThrough || truncated.RetainedThrough <= other.Position {
+		t.Fatal("did not expose the lost prefix")
+	}
 	request("GET", snapshots, productTokenINTL, nil, &other, 200)
 	if len(other.Entries) != 2 {
 		t.Fatalf("CN revoke or buffer pruning affected INTL current data: %+v", other)
