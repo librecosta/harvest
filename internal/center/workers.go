@@ -226,6 +226,9 @@ func (a *api) submitOne(c fiber.Ctx, boot uuid.UUID, submitted protocol.Submissi
 	if lease.ID != grant.WorkID || lease.LeaseID != grant.LeaseID || lease.LeaseGeneration != grant.Generation {
 		return collection.ErrLeaseConflict
 	}
+	if submitted.HTTPStatus != 0 && (submitted.HTTPStatus < 100 || submitted.HTTPStatus > 599 || submitted.Requests != 1 || grant.Class != provider.SteamWebAPI) {
+		return network.ErrInvalid
+	}
 	if submitted.Requests > grant.Requests {
 		return network.ErrInvalid
 	}

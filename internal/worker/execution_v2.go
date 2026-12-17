@@ -24,6 +24,7 @@ type usageTotals struct {
 	halted       bool
 	latency      time.Duration
 	failureStage string
+	httpStatus   int
 	started      time.Time
 	finished     time.Time
 	windowClosed bool
@@ -52,6 +53,7 @@ func (u *usageTotals) complete(class string, policy protocol.Policy, usage provi
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.latency += usage.Latency
+	u.httpStatus = usage.HTTPStatus
 	u.finished = time.Now().UTC()
 	if usage.FailureStage != "" {
 		u.failureStage = usage.FailureStage
@@ -74,6 +76,10 @@ func (u *usageTotals) submission(a protocol.Assignment, result provider.Result) 
 	}
 	retry = min(retry, math.MaxInt32)
 	var latency int64
+	var httpStatus int
+	if a.Work.Kind == "steam.players" && u.requests == 1 && u.httpStatus >= 100 && u.httpStatus <= 599 {
+		httpStatus = u.httpStatus
+	}
 	deferred := u.requests == 0 && !protocol.TerminalWithoutRequest(a.Class, result)
 	if u.requests > 0 {
 		latency = min((u.latency / time.Duration(u.requests)).Milliseconds(), int64(a.Policy.TimeoutSeconds)*1000)
@@ -82,7 +88,7 @@ func (u *usageTotals) submission(a protocol.Assignment, result provider.Result) 
 	}
 	return protocol.Submission{Lease: a.Work.LeaseToken, AllowanceID: a.AllowanceID,
 		Result: result, Requests: u.requests, RetryAfterSeconds: retry, LatencyMillis: latency, FailureStage: u.failureStage, Deferred: deferred,
-		RequestStarted: u.started, RequestFinished: u.finished, RequestWindowClosed: u.windowClosed}
+		HTTPStatus: httpStatus, RequestStarted: u.started, RequestFinished: u.finished, RequestWindowClosed: u.windowClosed}
 }
 
 func (u *usageTotals) markWindowClosed() {

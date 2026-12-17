@@ -108,8 +108,15 @@ resource limit, separate from upstream request budgeting.
 The result store holds latest evidence, content addressed by semantic hash and
 a bounded change buffer. Snapshot pagination produces a consistent boundary for
 incremental polling. Membership changes and aged-out cursors trigger a new
-snapshot. GoFurry projects results and applies its provider-specific cursor in a single
-transaction. Admin owns operator identity, CSRF and audit, then forwards
+snapshot. A snapshot supplies current state. Its initial head is a catch-up target
+when a consumer already has a committed delta cursor. The consumer sends that
+cursor as `resume` on every snapshot page. Center checks the provider,
+registration and position, then returns `resume_cursor` under current membership
+at `resume_position`, the greater of the committed position and `retained_through`.
+Only authorized members are visible on each read. A changed registration
+requires a new baseline. Consumers record any lost prefix and commit each
+delta page with its cursor. `head_position` is the provider head at read time.
+A position difference can include entries outside a product's membership. Admin owns operator identity, CSRF and audit, then forwards
 supported operations to Center.
 
 ## Shared network budgets

@@ -17,11 +17,15 @@ import (
 const MaxPageSize = 50
 
 type Page struct {
-	Entries       []Entry `json:"entries"`
-	MemberVersion int64   `json:"member_version"`
-	Position      int64   `json:"position"`
-	Cursor        string  `json:"cursor"`
-	NextPage      string  `json:"next_page,omitempty"`
+	Entries         []Entry `json:"entries"`
+	MemberVersion   int64   `json:"member_version"`
+	Position        int64   `json:"position"`
+	Cursor          string  `json:"cursor"`
+	NextPage        string  `json:"next_page,omitempty"`
+	HeadPosition    int64   `json:"head_position"`
+	ResumeCursor    string  `json:"resume_cursor,omitempty"`
+	ResumePosition  int64   `json:"resume_position,omitempty"`
+	RetainedThrough int64   `json:"retained_through,omitempty"`
 }
 
 type SnapshotRequired struct {
@@ -97,7 +101,7 @@ type snapshotCursor struct {
 	Condition string `json:"condition"`
 }
 
-func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pageToken string, limit int32) (Page, error) {
+func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pageToken, resume string, limit int32) (Page, error) {
 	if limit < 1 || limit > MaxPageSize {
 		return Page{}, ErrInvalid
 	}
@@ -132,6 +136,34 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 	} else if err := checkCursor(cursor.cursorState, sourceID, provider, version, head.RetainedThrough, head.Position); err != nil {
 		return Page{}, err
 	}
+	encoded, err := encodeCursor(cursor.cursorState)
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{MemberVersion: version, Position: cursor.Position, Cursor: encoded, HeadPosition: head.Position}
+	// Reissue only the historical boundary. Page tokens and ordinary delta
+	// cursors still require an exact membership match. Every read is filtered
+	// by the live registration, including newly authorized and removed keys.
+	if resume != "" {
+		prior, err := decodeCursor(resume)
+		if err != nil {
+			return Page{}, err
+		}
+		if prior.SourceID != sourceID || prior.Provider != provider || prior.Position > cursor.Position {
+			return Page{}, checkCursor(prior, sourceID, provider, version, head.RetainedThrough, cursor.Position)
+		}
+		if prior.MemberVersion > version {
+			return Page{}, ErrInvalid
+		}
+		prior.MemberVersion = version
+		prior.Position = max(prior.Position, head.RetainedThrough)
+		page.ResumePosition = prior.Position
+		page.RetainedThrough = head.RetainedThrough
+		page.ResumeCursor, err = encodeCursor(prior)
+		if err != nil {
+			return Page{}, err
+		}
+	}
 	rows, err := q.SnapshotResults(ctx, queries.SnapshotResultsParams{
 		SourceID: sourceID, Provider: provider, PageLimit: limit + 1,
 		AfterSource: cursor.Source, AfterSection: cursor.Section, AfterCondition: cursor.Condition,
@@ -139,11 +171,7 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 	if err != nil {
 		return Page{}, err
 	}
-	encoded, err := encodeCursor(cursor.cursorState)
-	if err != nil {
-		return Page{}, err
-	}
-	page := Page{Entries: make([]Entry, 0, min(len(rows), int(limit))), MemberVersion: version, Position: cursor.Position, Cursor: encoded}
+	page.Entries = make([]Entry, 0, min(len(rows), int(limit)))
 	if len(rows) > int(limit) {
 		rows = rows[:limit]
 		last := rows[len(rows)-1]
@@ -165,14 +193,12 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 }
 
 func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider, token string, limit int32) (Page, error) {
-	if len(token) > 500 || limit < 1 || limit > MaxPageSize {
+	if limit < 1 || limit > MaxPageSize {
 		return Page{}, ErrInvalid
 	}
-	var cursor cursorState
-	raw, decodeErr := base64.RawURLEncoding.DecodeString(token)
-	if decodeErr != nil || json.Unmarshal(raw, &cursor, json.RejectUnknownMembers(true)) != nil ||
-		cursor.Position < 0 || cursor.MemberVersion < 0 || cursor.SourceID == uuid.Nil() {
-		return Page{}, ErrInvalid
+	cursor, err := decodeCursor(token)
+	if err != nil {
+		return Page{}, err
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -197,7 +223,7 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 	if err != nil {
 		return Page{}, err
 	}
-	page := Page{Entries: make([]Entry, 0, min(len(rows), int(limit))), MemberVersion: version, Position: head.Position}
+	page := Page{Entries: make([]Entry, 0, min(len(rows), int(limit))), MemberVersion: version, Position: head.Position, HeadPosition: head.Position}
 	if len(rows) > int(limit) {
 		rows = rows[:limit]
 		page.Position = rows[len(rows)-1].Position
@@ -212,6 +238,18 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 	cursor.Position = page.Position
 	page.Cursor, err = encodeCursor(cursor)
 	return page, err
+}
+
+func decodeCursor(token string) (cursorState, error) {
+	var cursor cursorState
+	if len(token) > 500 {
+		return cursor, ErrInvalid
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || json.Unmarshal(raw, &cursor, json.RejectUnknownMembers(true)) != nil || cursor.Position < 0 || cursor.MemberVersion < 0 || cursor.SourceID == uuid.Nil() {
+		return cursor, ErrInvalid
+	}
+	return cursor, nil
 }
 
 func encodeCursor(cursor cursorState) (string, error) {

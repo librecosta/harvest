@@ -38,8 +38,9 @@ type Admission struct {
 type Admit func(context.Context, Request) (Admission, error)
 
 type Usage struct {
-	Outcome string `json:"outcome"`
-	Bytes   int64  `json:"bytes"`
+	HTTPStatus int    `json:"-"`
+	Outcome    string `json:"outcome"`
+	Bytes      int64  `json:"bytes"`
 
 	ThrottleSeconds int32         `json:"throttle_seconds,omitempty"`
 	RetryAfter      time.Duration `json:"-"`
@@ -268,6 +269,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 	wire, cancel := context.WithTimeout(ctx, s.timeout)
 	var metadataBytes int64
 	var wireStarted time.Time
+	var httpStatus int
 	finish := func(u Usage, networkErr error, reached bool) {
 		cancel()
 
@@ -280,6 +282,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 			}
 		}
 		s.pool.releaseMeasured(path, min(path.maxBytes, metadataBytes+u.Bytes), networkErr, reached, measured, time.Since(wireStarted))
+		u.HTTPStatus = httpStatus
 		admission.Complete(u)
 	}
 	if wire.Err() != nil {
@@ -372,6 +375,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 		}
 		return nil, ErrUnavailable
 	}
+	httpStatus = res.StatusCode
 	metadataBytes += int64(len(res.Status) + 16)
 	for key, values := range res.Header {
 		for _, value := range values {

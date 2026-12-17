@@ -163,7 +163,7 @@ func TestTwoNativeWorkersRetryReceiptsWithoutReplay(t *testing.T) {
 				return
 			}
 			got := input.Results[0]
-			if got.Lease.ID != state.work || got.Requests != 1 || got.Deferred || got.Result.State != "succeeded" ||
+			if got.Lease.ID != state.work || got.HTTPStatus != http.StatusOK || got.Requests != 1 || got.Deferred || got.Result.State != "succeeded" ||
 				len(got.Result.Sections) != 1 || !bytes.Contains(got.Result.Sections[0].Data, []byte(`"player_count":0`)) {
 				t.Errorf("invalid result at Center: %+v", got)
 				http.Error(w, "invalid observation", http.StatusBadRequest)
@@ -399,7 +399,7 @@ func TestWorkerProcessHelper(t *testing.T) {
 		if err != nil {
 			return provider.Result{}, err
 		}
-		finish(provider.Usage{Outcome: "success", Latency: time.Millisecond})
+		finish(provider.Usage{Outcome: "success", HTTPStatus: http.StatusOK, Latency: time.Millisecond})
 		result, err := provider.Collect(ctx, req, playersFixture{})
 		result.EgressRegion = options.Plan.Paths[0].Region
 		return result, err
@@ -454,6 +454,20 @@ func TestWorkerLocalLimitsRespectCooldown(t *testing.T) {
 	restarted.setup(key, policy)
 	if _, err := restarted.reserve(ctx, key, "different.example.com"); !errors.Is(err, egress.ErrDeferred) {
 		t.Fatalf("Worker restart lost active cooldown, error %v", err)
+	}
+}
+
+func TestPlayersFailureDiagnostic(t *testing.T) {
+	var work protocol.Assignment
+	work.Work.Kind = "steam.players"
+	for _, usage := range []provider.Usage{{HTTPStatus: 404}, {HTTPStatus: 429, Outcome: "throttled"}, {FailureStage: "connection"}} {
+		totals := &usageTotals{}
+		totals.countIfAvailable(1)
+		totals.complete(provider.SteamWebAPI, work.Policy, usage)
+		got := totals.submission(work, provider.Result{State: "failed"})
+		if got.HTTPStatus != usage.HTTPStatus || got.FailureStage != usage.FailureStage || got.Requests != 1 {
+			t.Fatalf("incorrect diagnostic after %+v: %+v", usage, got)
+		}
 	}
 }
 

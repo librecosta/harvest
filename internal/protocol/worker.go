@@ -77,6 +77,7 @@ type ResultsRequest struct {
 }
 
 type Submission struct {
+	HTTPStatus          int                   `json:"http_status,omitzero"`
 	Lease               collection.LeaseToken `json:"lease"`
 	AllowanceID         uuid.UUID             `json:"allowance_id"`
 	Result              provider.Result       `json:"result"`

@@ -20,6 +20,15 @@ Provision a new PostgreSQL 18 database once with [provision.sql](../deploy/datab
 
 Apply that revision's [grants.sql](../deploy/database/grants.sql) as the migrator after migration or grant changes. Verify status again. Center uses `harvest_runtime` with access to `harvest_v2` and read access to `public.harvest_goose`. Workers have no database credentials.
 
+## Worker readiness and diagnostics
+
+Worker Compose allows 75 seconds for startup. A replacement BootID can wait
+for the previous 60-second authorization lease. Keep checking `/readyz` until
+authorization succeeds. A failed credential still requires intervention.
+A single Players request reports the HTTP status in its Grant diagnostics
+when a response arrived. Check the result code and network stage alongside
+the status. Missing status alone cannot identify a game's availability.
+
 ## Coordinated updates
 
 1. Verify the same release, images, private configuration and a recoverable backup on both hosts while writers are healthy. Include Center PostgreSQL, configuration, gateway certificates and Worker state.

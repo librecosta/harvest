@@ -33,7 +33,7 @@ type requestDiagnostic struct {
 }
 
 func submissionDiagnostic(in protocol.Submission) requestDiagnostic {
-	value := requestDiagnostic{StartedAt: in.RequestStarted, FinishedAt: in.RequestFinished, WindowClosed: in.RequestWindowClosed}
+	value := requestDiagnostic{Status: in.HTTPStatus, StartedAt: in.RequestStarted, FinishedAt: in.RequestFinished, WindowClosed: in.RequestWindowClosed}
 	for _, section := range in.Result.Sections[:min(16, len(in.Result.Sections))] {
 		value.Sections = append(value.Sections, sectionDiagnostic{Kind: section.Kind, State: section.State, Evidence: section.Evidence})
 		switch section.Kind {

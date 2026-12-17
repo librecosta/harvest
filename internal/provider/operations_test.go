@@ -91,6 +91,18 @@ func TestSteamPlayersDistinguishesZeroFromFailure(t *testing.T) {
 	}
 }
 
+func TestPlayersHTTPFailures(t *testing.T) {
+	req := Request{Provider: "steam", Kind: "steam.players", Key: "440"}
+	for status, want := range map[int]string{404: "http_error", 429: "upstream_throttled", 503: "upstream_unavailable"} {
+		result, err := Collect(t.Context(), req, fixtureClient(func(r *http.Request) (*http.Response, error) {
+			return response(r, status, "application/json", "{}"), nil
+		}))
+		if err != nil || result.State != "failed" || result.Code != want {
+			t.Fatalf("HTTP %d: got %+v, %v", status, result, err)
+		}
+	}
+}
+
 func TestSteamAssetsAndEventsPreserveProviderFacts(t *testing.T) {
 	const digest = "0508d712ca859e3ef0921a32c49088ccfb05b0a0"
 	for _, tc := range []struct {
