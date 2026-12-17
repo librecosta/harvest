@@ -257,3 +257,60 @@ func TestTransportDoesNotReplayReusedConnection(t *testing.T) {
 		t.Fatalf("wire hits, grants and finished operations differ: %d/%d/%d", hits.Load(), gate.acquired.Load(), gate.finished.Load())
 	}
 }
+
+func TestSteamHTMLRequiresExplicitPagePolicy(t *testing.T) {
+	const path = "/app/570840/"
+	var redirect atomic.Value
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if location := redirect.Load().(string); location != "" && (r.URL.Path == path || location == path+"loop/") {
+			w.Header().Set("Location", location)
+			w.WriteHeader(302)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html></html>")
+	}))
+	defer origin.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(origin.Certificate())
+	pool := NewPool(Config{Profiles: []ProfileConfig{{Name: "direct", Mode: Direct}}})
+	defer pool.Close()
+	for _, tc := range []struct {
+		media, location string
+		status          int
+		calls           int32
+	}{
+		{"application/json", "", 0, 1}, {"text/html", "", 200, 1},
+		{"text/html", path + "Nekojishi/", 200, 2}, {"text/html", path + "loop/", 302, 2},
+		{"text/html", "/agecheck" + path, 302, 1}, {"text/html", "/app/440/", 302, 1},
+		{"text/html", "https://other.example.com" + path + "slug/", 302, 1},
+		{"text/html", path + "slug/u", 302, 1}, {"text/html", path + "slug/?cc=HK", 302, 1},
+	} {
+		redirect.Store(tc.location)
+		media := tc.media
+		gate := new(testGate)
+		src := Source{Steam: true, Origins: []string{"https://example.com"}, AllowDirect: true, FixedPath: path, MaxRequests: 1, MaxBodyBytes: 1024, ContentTypes: []string{media},
+			FixtureNetwork: &FixtureNetwork{RootCAs: roots, Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+			}, DialDirect: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, origin.Listener.Addr().String())
+			}}}
+		if media == "text/html" {
+			src.MaxRequests = 2
+		}
+		if !src.Valid() {
+			t.Fatal("invalid fixture source")
+		}
+		s := pool.Session(t.Context(), Plan{Profile: "direct", Mode: Direct, Paths: pool.Advertise(1)}, src, "steam.links", 2*time.Second, gate.admit, WebDestination{SteamURI: path})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, src.Origins[0]+path, nil)
+		res, err := s.Client().Do(req)
+		if res != nil {
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		}
+		s.Close()
+		if media == "application/json" && !errors.Is(err, ErrUpstreamBlocked) || media == "text/html" && (err != nil || res == nil || res.StatusCode != tc.status) || gate.finished.Load() != tc.calls {
+			t.Fatalf("Steam %+v response: %v %v, %d settlements", tc, res, err, gate.finished.Load())
+		}
+	}
+}

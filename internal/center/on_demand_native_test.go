@@ -61,6 +61,10 @@ func TestNativeOnDemandWorkSharing(t *testing.T) {
 	if _, err := service.Prefill(ctx, other, "steam", prefill.ID, "620"); !errors.Is(err, collection.ErrNotFound) {
 		t.Fatalf("cross-region prefill read: %v", err)
 	}
+	sidebar, err := service.RequestCollection(ctx, owner, "steam", collection.RequestSpec{Execution: "prefill", SourceKeys: []string{"620", "620"}, Kinds: []string{"steam.links", "steam.details"}})
+	if err != nil || len(sidebar.Items) != 3 || sidebar.Items[2].Kind != "steam.links" || sidebar.Items[2].Scope.Language != "" || sidebar.Items[2].Scope.Market != "" {
+		t.Fatalf("expected two localized details and one storefront page: %+v, %v", sidebar, err)
+	}
 	var members int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM harvest_v2.source_members WHERE product_source_id=$1`, owner).Scan(&members); err != nil || members != 0 {
 		t.Fatalf("prefill enrolled a source: %d, %v", members, err)

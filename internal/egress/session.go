@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Client is the only network service given to a compiled Provider.
@@ -98,6 +99,10 @@ func (p *Pool) Session(ctx context.Context, plan Plan, source Source, operation 
 	s.client = http.Client{
 		Transport: s,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) == 1 && s.steamPageRedirect(r) {
+				r.Header.Del("Referer")
+				return nil
+			}
 			if s.source.FixedPath != "" {
 				return http.ErrUseLastResponse
 			}
@@ -163,6 +168,25 @@ func (s *Session) Close() {
 	s.calls.Wait()
 }
 
+// Permit one canonical app slug from this session's original response.
+// The redirected GET goes through normal per-request admission and settlement.
+func (s *Session) steamPageRedirect(r *http.Request) bool {
+	prev := r.Response
+	if !s.source.steamAppPage() || responseRoute(prev).session != s || !redirectStatus(prev.StatusCode) ||
+		prev.Request.URL.RequestURI() != s.target.SteamURI || s.source.Origin(r.URL) != 0 || r.URL.ForceQuery || r.URL.RawQuery != "" {
+		return false
+	}
+	location, err := prev.Location()
+	if err != nil || location.String() != r.URL.String() {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(r.URL.Path, s.source.FixedPath)
+	slug := strings.TrimSuffix(suffix, "/")
+	return ok && slug != "" && !strings.ContainsFunc(slug, func(c rune) bool {
+		return c != '-' && c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c)
+	})
+}
+
 func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == "" {
 		r = r.Clone(r.Context())
@@ -185,10 +209,15 @@ func (s *Session) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.source.Steam && origin == 1 {
 		fixedPath, steamURI = s.source.SteamSupplementPath, s.target.SteamSupplementURI
 	}
+	if r.Response != nil && s.steamPageRedirect(r) {
+		fixedPath, steamURI = r.URL.EscapedPath(), r.URL.RequestURI()
+	} else if s.source.Steam && r.Response != nil {
+		return nil, ErrPolicy
+	}
 	if fixedPath != "" && (r.URL.EscapedPath() != fixedPath || r.Method != http.MethodGet) {
 		origin = -1
 	}
-	if s.source.Steam && (r.URL.RequestURI() != steamURI || r.Response != nil) {
+	if s.source.Steam && r.URL.RequestURI() != steamURI {
 		origin = -1
 	}
 	if origin < 0 || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
@@ -385,7 +414,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 	outcome := classify(res.StatusCode)
 	res.Request = r.WithContext(context.WithValue(r.Context(), responseContextKey{}, responseContext{s, path.path.Path()}))
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if s.source.Steam && res.StatusCode >= 200 && res.StatusCode < 300 && media == "text/html" {
+	if s.source.Steam && res.StatusCode >= 200 && res.StatusCode < 300 && media == "text/html" && !slices.Contains(s.source.ContentTypes, media) {
 		_ = res.Body.Close()
 		finish(Usage{Outcome: "denied"}, nil, true)
 		cleanup()

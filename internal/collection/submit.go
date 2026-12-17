@@ -367,7 +367,8 @@ func submission(req provider.Request, result provider.Result, region string) ([]
 func confirmsFacts(provider, section string) bool {
 	switch provider {
 	case "steam":
-		return section == "price" || section == "details" || section == "rich_details"
+		// A manual recheck of unchanged sidebar URLs can confirm a new binding.
+		return section == "price" || section == "details" || section == "rich_details" || section == "store_links"
 	case "web":
 		return section == "tls" || section == "dns" || section == "html"
 	default:

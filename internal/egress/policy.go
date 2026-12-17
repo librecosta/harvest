@@ -71,7 +71,7 @@ type Source struct {
 	Steam bool
 
 	SteamSupplementPath  string // Optional exact path on the second Steam origin.
-	FixedPath            string // Exact fixed-source path. Redirects are disabled.
+	FixedPath            string // Initial exact path. Only a Steam app page can redirect once.
 	CanonicalWebRedirect bool   // Permit HTTPS upgrades and the exact www alias for public homepage collection.
 	RespectRobots        bool
 	FixtureNetwork       *FixtureNetwork
@@ -84,6 +84,11 @@ type Source struct {
 	Fixture      bool
 }
 
+func (s Source) steamAppPage() bool {
+	return s.Steam && len(s.Origins) == 1 && strings.HasPrefix(s.FixedPath, "/app/") &&
+		strings.HasSuffix(s.FixedPath, "/") && len(s.ContentTypes) == 1 && s.ContentTypes[0] == "text/html"
+}
+
 func (s Source) Valid() bool {
 	if len(s.Origins) > 8 || s.MaxRequests < 1 || s.MaxRequests > 32 ||
 		s.MaxBodyBytes < 1 || s.MaxBodyBytes > 2<<20 || len(s.ContentTypes) < 1 || len(s.ContentTypes) > 8 {
@@ -94,7 +99,11 @@ func (s Source) Valid() bool {
 		if s.SteamSupplementPath != "" {
 			limit = 2
 		}
-		if s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != limit || s.Fixture || int(s.MaxRequests) != limit ||
+		requests := limit
+		if s.steamAppPage() {
+			requests = 2
+		}
+		if s.RDAP || s.WebMethod != "" || s.FixedPath == "" || len(s.Origins) != limit || s.Fixture || int(s.MaxRequests) != requests ||
 			!strings.HasPrefix(s.Origins[0], "https://") ||
 			(limit == 2 && (!strings.HasPrefix(s.Origins[1], "https://") || !WebRequestURI(s.SteamSupplementPath))) {
 			return false

@@ -124,15 +124,17 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 		return nil, nil, ErrInvalid
 	}
 	kinds := slices.Clone(input.Kinds)
+	slices.Sort(kinds)
 	if input.Execution == ExecutionPrefill {
 		prefill := provider + ".http"
 		if provider == "steam" {
 			prefill = "steam.details"
 		}
-		if len(kinds) > 0 && (len(kinds) != 1 || kinds[0] != prefill) {
+		if len(kinds) == 0 {
+			kinds = []string{prefill}
+		} else if !slices.Equal(kinds, []string{prefill}) && !(provider == "steam" && slices.Equal(kinds, []string{prefill, "steam.links"})) {
 			return nil, nil, ErrInvalid
 		}
-		kinds = []string{prefill}
 	}
 	if len(kinds) == 0 || len(kinds) > len(businessKinds(provider)) {
 		return nil, nil, ErrInvalid
@@ -145,7 +147,6 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 	if input.History && !slices.Contains(kinds, "steam.events") {
 		return nil, nil, ErrInvalid
 	}
-	slices.Sort(kinds)
 	keys := make([]string, 0, len(input.SourceKeys))
 	for _, raw := range input.SourceKeys {
 		key, err := requestSource(provider, raw)
@@ -157,7 +158,7 @@ func (input RequestSpec) validate(provider string) ([]string, []string, error) {
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	if input.Execution == ExecutionInitial {
-		if len(input.SourceVersions) != len(keys) {
+		if slices.Contains(kinds, "steam.links") || len(input.SourceVersions) != len(keys) {
 			return nil, nil, ErrInvalid
 		}
 		for _, key := range keys {
