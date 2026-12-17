@@ -8,11 +8,13 @@ Steam AppID or public Web origin. Only the registered requester can access it.
   Use `execution: "prefill"` for a new draft and `refresh: true` for a fresh
   request. Steam prefill defaults to details and Web prefill uses HTTP Auto.
   Request `["steam.details", "steam.links"]` for both localized details
-  and one language-independent store page per AppID. The latter uses one
-  Storefront request per attempt. It is also available on manual refresh,
+  and one language-independent store page per AppID. A page normally costs one
+  Storefront request. Reserve at most two for a single HTTPS redirect
+  to a slug on the same store origin and AppID. Each hop is metered. It is also available on manual refresh,
   never in a plan or initial acquisition. Only the developer website and
   social anchors are returned in `store_links`. An intact empty panel has
-  `links: []`. Redirects, gates and malformed panels are failures and do
+  `links: []`. Age or login gates report `upstream_blocked`. Other redirects
+  and malformed panels are failures and do
   not replace prior evidence. No outbound destination is followed.
   Use `manual` for an operator refresh and `initial` after registration.
   All three share the limit of 60 requests per product source per rolling

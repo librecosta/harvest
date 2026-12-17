@@ -22,7 +22,7 @@ func TestSteamStoreSidebar(t *testing.T) {
  <a class="linkbar" href="https://x.com/NekojishiTW"><span class="social_account">X</span></a>`
 	req := Request{Provider: "steam", Kind: SteamLinks, Key: "570840"}
 	op, _, err := prepare(req)
-	if err != nil || op.Network.FixedPath != "/app/570840/" || MaxRequests(req) != 1 || op.Class != SteamStorefront {
+	if err != nil || op.Network.FixedPath != "/app/570840/" || MaxRequests(req) != 2 || op.Class != SteamStorefront {
 		t.Fatal("wrong destination or budget", err)
 	}
 	for _, tc := range []struct {
@@ -40,7 +40,11 @@ func TestSteamStoreSidebar(t *testing.T) {
 			if r.Method != "GET" || r.URL.String() != "https://store.steampowered.com/app/570840/" || r.Header.Get("Accept-Language") != "en" {
 				t.Fatal(r.URL)
 			}
-			return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+			header := http.Header{"Content-Type": {"text/html"}}
+			if tc.status == 302 {
+				header.Set("Location", "https://store.steampowered.com/agecheck/app/570840/")
+			}
+			return &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
 		}))
 		if err != nil || calls != 1 || len(result.Sections) != 1 {
 			t.Fatalf("code=%d calls=%d result=%+v err=%v", tc.status, calls, result, err)
@@ -49,6 +53,9 @@ func TestSteamStoreSidebar(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := result.Sections[0]
+		if tc.status == 302 && result.Code != "upstream_blocked" {
+			t.Fatal("age check was not distinguished", result)
+		}
 		if tc.count < 0 {
 			if s.State == "present" || len(s.Data) != 0 || result.Code == "" {
 				t.Fatal("failed page became empty", result)

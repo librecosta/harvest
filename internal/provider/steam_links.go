@@ -22,7 +22,7 @@ func steamLinksOperation(diagnostics []string) Operation {
 	return Operation{Kind: SteamLinks, Class: SteamStorefront, NormalizeSource: steamApp,
 		NormalizeParams: NormalizeObject[struct{}], Execute: acquireSteamLinks,
 		Network: &egress.Source{Steam: true, AllowDirect: true, RequireRegion: true, Origins: []string{steamStore},
-			FixedPath: "/app/", MaxRequests: 1, MaxBodyBytes: 2 << 20, ContentTypes: []string{"text/html"}},
+			FixedPath: "/app/", MaxRequests: 2, MaxBodyBytes: 2 << 20, ContentTypes: []string{"text/html"}},
 		Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "store_links")} },
 			MaxDataBytes: steamSegmentBytes, NormalizeScopedData: normalizeSteamLinks, DiagnosticEvidence: diagnostics}}
 }
@@ -44,6 +44,10 @@ func acquireSteamLinks(ctx context.Context, t SourceRequest, network egress.Clie
 		code := webStatusCode(res.StatusCode)
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
 			code = "source_redirect"
+			if dest, err := res.Location(); err == nil && dest.Scheme == "https" && dest.Host == "store.steampowered.com" && dest.User == nil &&
+				(strings.HasPrefix(dest.Path, "/agecheck/") || strings.HasPrefix(dest.Path, "/login/")) {
+				code = "upstream_blocked"
+			}
 		}
 		if code == "" {
 			code = "steam_unavailable"
