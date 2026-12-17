@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Resume retained deltas across membership changes, record Players response status and allow Worker startup through a previous boot lease.
 - Settle definite Worker delivery failures and preserve uncertain receipts. Schedule acquisition by intent and deduplicate versioned initial requests with migrations 00006 and 00007. Protect shared budgets during account changes.
 - Added resumable history and recent-window catch-up for Store Events, with official author matching.
 - Added price-only HKD collection and independent StoreBrowse language and artwork results from one request.
