@@ -44,6 +44,7 @@ func steamOperations() []Operation {
 		FixedPath: steamDetailsPath, MaxRequests: 1, MaxBodyBytes: steamStorefrontBodyBytes,
 		ContentTypes: []string{"application/json", "text/json", "text/javascript"}}
 	return []Operation{
+		steamLinksOperation(diagnostics),
 		{Kind: "steam.price", Class: SteamStorefront, NormalizeSource: steamApp,
 			NormalizeParams: normalizeSteamPriceParams, Execute: acquireSteamPrice, Network: storeNetwork,
 			Policy: &ResultPolicy{Scopes: func(t SourceRequest) []SectionScope { return []SectionScope{steamScope(t, "price")} },
@@ -162,6 +163,8 @@ func SteamRequestURI(capability, app string, params jsontext.Value) string {
 	}
 	query := url.Values{"appid": {app}}
 	switch capability {
+	case SteamLinks:
+		return "/app/" + app + "/"
 	case SteamAssets:
 		return steamAssetsURI(app, params)
 	case SteamEvents:
@@ -194,6 +197,8 @@ func steamAppID(t SourceRequest) uint32 {
 
 func steamProvenance(t SourceRequest) steamSource {
 	switch t.Kind {
+	case SteamLinks:
+		return steamSource{steamAppID(t), "observed_storefront", steamStore + SteamRequestURI(t.Kind, t.ExternalKey, t.Params)}
 	case "steam.details", "steam.price":
 		return steamSource{steamAppID(t), "observed_storefront", steamStore + steamDetailsPath}
 	default:

@@ -134,6 +134,11 @@ func prepare(request Request) (Operation, SourceRequest, error) {
 			return Operation{}, SourceRequest{}, ErrRequest
 		}
 	}
+	if request.Kind == SteamLinks {
+		network := *op.Network
+		network.FixedPath = SteamRequestURI(request.Kind, key, params)
+		op.Network = &network
+	}
 	return op, SourceRequest{Kind: op.Kind, ExternalKey: key, Params: params, Scope: scope}, nil
 }
 

@@ -257,3 +257,36 @@ func TestTransportDoesNotReplayReusedConnection(t *testing.T) {
 		t.Fatalf("wire hits, grants and finished operations differ: %d/%d/%d", hits.Load(), gate.acquired.Load(), gate.finished.Load())
 	}
 }
+
+func TestSteamHTMLRequiresExplicitPagePolicy(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html></html>")
+	}))
+	defer origin.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(origin.Certificate())
+	pool := NewPool(Config{Profiles: []ProfileConfig{{Name: "direct", Mode: Direct}}})
+	defer pool.Close()
+	for _, media := range []string{"application/json", "text/html"} {
+		gate := new(testGate)
+		const path = "/app/570840/"
+		src := Source{Steam: true, Origins: []string{"https://example.com"}, AllowDirect: true, FixedPath: path, MaxRequests: 1, MaxBodyBytes: 1024, ContentTypes: []string{media},
+			FixtureNetwork: &FixtureNetwork{RootCAs: roots, Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+			}, DialDirect: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, origin.Listener.Addr().String())
+			}}}
+		s := pool.Session(t.Context(), Plan{Profile: "direct", Mode: Direct, Paths: pool.Advertise(1)}, src, "steam.links", 2*time.Second, gate.admit, WebDestination{SteamURI: path})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, src.Origins[0]+path, nil)
+		res, err := s.Client().Do(req)
+		if res != nil {
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		}
+		s.Close()
+		if media == "application/json" && !errors.Is(err, ErrUpstreamBlocked) || media == "text/html" && (err != nil || res == nil) || gate.finished.Load() != 1 {
+			t.Fatalf("Steam %s response: %v, %d settlements", media, err, gate.finished.Load())
+		}
+	}
+}

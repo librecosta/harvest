@@ -84,6 +84,7 @@ WHERE link.request_id = $1 AND i.canonical_source_key = $2
     AND coalesce(o.state, i.state) IN ('completed', 'partial')
     AND r.observed_at >= coalesce(o.started_at, i.started_at)
     AND (run.kind = 'steam.details' AND r.section IN ('details', 'rich_details', 'media', 'price')
+        OR run.kind = 'steam.links' AND r.section = 'store_links'
         OR run.kind = 'web.http' AND r.section IN ('http', 'html'))
     AND (i.scope->>'language' IS NULL OR r.condition_key::jsonb->>'language' = i.scope->>'language')
     AND (i.scope->>'market' IS NULL OR r.condition_key::jsonb->>'market' = i.scope->>'market')

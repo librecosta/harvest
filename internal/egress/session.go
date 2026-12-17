@@ -385,7 +385,7 @@ func (s *Session) send(ctx context.Context, r *http.Request, path reservation, s
 	outcome := classify(res.StatusCode)
 	res.Request = r.WithContext(context.WithValue(r.Context(), responseContextKey{}, responseContext{s, path.path.Path()}))
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if s.source.Steam && res.StatusCode >= 200 && res.StatusCode < 300 && media == "text/html" {
+	if s.source.Steam && res.StatusCode >= 200 && res.StatusCode < 300 && media == "text/html" && !slices.Contains(s.source.ContentTypes, media) {
 		_ = res.Body.Close()
 		finish(Usage{Outcome: "denied"}, nil, true)
 		cleanup()
