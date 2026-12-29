@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
 	"github.com/librecosta/harvest/internal/database/queries"
@@ -15,7 +16,8 @@ import (
 
 var partialNativeConfig = flag.String("v2-config", "", "explicit migrated disposable Harvest V2 Center YAML")
 
-func TestNativePartialWorkRun(t *testing.T) {
+func nativeCollectionPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	if *partialNativeConfig == "" {
 		t.Skip("requires an explicitly migrated disposable PostgreSQL database")
 	}
@@ -32,15 +34,65 @@ func TestNativePartialWorkRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if err := database.CheckSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	return pool
+}
+
+func TestNativeSteamRequestedPlanWork(t *testing.T) {
+	pool := nativeCollectionPool(t)
+	ctx := t.Context()
+	for _, intent := range []string{"manual", "initial"} {
+		t.Run(intent, func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := pool.Begin(ctx)
+			check(err)
+			defer tx.Rollback(ctx)
+			exec := func(statement string, args ...any) {
+				t.Helper()
+				_, err := tx.Exec(ctx, statement, args...)
+				check(err)
+			}
+			owner, plan, run, demand, requested := uuid.NewV7(), uuid.NewV7(), uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+			exec(`INSERT INTO harvest_v2.product_sources(id,product_key,provider,endpoint,credential_ref,enabled)
+				VALUES($1,'steam-test','steam','http://127.0.0.1/inventory','fixture',true)`, owner)
+			exec(`INSERT INTO harvest_v2.collection_plans(id,provider,kind,enabled,schedule,scopes,next_slot_at)
+				VALUES($1,'steam','steam.assets',true,'{}','[{}]',now())`, plan)
+			exec(`INSERT INTO harvest_v2.collection_runs(id,plan_id,provider,kind,execution,scopes,window_start,window_end,state)
+				VALUES($1,$2,'steam','steam.assets','scheduled','[{}]',now(),now()+interval '1 hour','running'),
+				($3,NULL,'steam','steam.assets',$4,'[{}]',now(),now()+interval '1 hour','running')`, run, plan, demand, intent)
+			exec(`INSERT INTO harvest_v2.run_sources(run_id,canonical_source_key,product_source_id)
+				VALUES($1,'440',$3),($1,'620',$3),($2,'620',$3)`, run, demand, owner)
+			exec(`INSERT INTO harvest_v2.run_items(id,run_id,canonical_source_key,scope_key,scope,available_at)
+				VALUES(uuidv7(),$1,'440','','{}',now()-interval '30 minutes'),
+				($2,$1,'620','','{}',now()-interval '3 minutes'),(uuidv7(),$3,'620','','{}',now())`, run, requested, demand)
+			q := queries.New(tx)
+			check(shareWork(ctx, q, demand, true, true))
+			pick, err := q.PickCollectionRun(ctx, queries.PickCollectionRunParams{PriorityOrder: dispatchOrder(1), Kinds: []string{"steam.assets"}, RequestLimits: []byte("{}")})
+			check(err)
+			if pick.ID != run || pick.PromotedID == nil || *pick.PromotedID != requested {
+				t.Fatalf("wrong promotion %+v", pick)
+			}
+		})
+	}
+}
+
+func TestNativePartialWorkRun(t *testing.T) {
+	pool := nativeCollectionPool(t)
+	ctx := t.Context()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	q := queries.New(tx)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO harvest_v2.collection_plans(id, provider, kind, enabled, schedule, scopes, next_slot_at)
 		VALUES ($1, 'web', 'web.http', false, '{}', '[{}]', clock_timestamp())
@@ -63,7 +115,6 @@ func TestNativePartialWorkRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := queries.New(tx)
 	receipt, err := q.SaveWorkReceipt(ctx, queries.SaveWorkReceiptParams{WorkID: partial, LeaseGeneration: 1,
 		LeaseID: uuid.NewV7(), LeaseOwner: "work-fixture", Digest: make([]byte, 32), WorkState: "partial", ResultState: "partial"})
 	if err != nil || receipt.WorkState != "partial" || receipt.ResultState != "partial" {

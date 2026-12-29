@@ -24,6 +24,11 @@ lock and writes coverage with the Runs. An unchanged sync preserves it.
 Removing the member retires it. The UUID deliberately outlives expiring
 request details. Reapply the existing deployment grants after migration.
 
+Migration 00008 records each member's addition version and the most recent
+removal version for each registration. Existing baselines older than the
+migration use a full snapshot. Steam Work records the result position in
+the same transaction as its receipt, including successful empty responses.
+
 Sources, membership versions, plans, workers, nodes and policies are
 durable. Fenced lease acceptance, result writes and settlement are
 transactional. `group_usage` and `account_usage` provide the common

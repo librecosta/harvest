@@ -176,20 +176,21 @@ type HarvestV2NetworkWorker struct {
 }
 
 type HarvestV2ProductSource struct {
-	ID             uuid.UUID
-	ProductKey     string
-	Provider       string
-	Endpoint       string
-	CredentialRef  string
-	Enabled        bool
-	RevokedAt      *time.Time
-	Revision       int64
-	MemberVersion  int64
-	MemberCount    int32
-	LastSuccessAt  *time.Time
-	LastSyncAt     *time.Time
-	LastSyncResult string
-	SyncVersion    int64
+	ID                 uuid.UUID
+	ProductKey         string
+	Provider           string
+	Endpoint           string
+	CredentialRef      string
+	Enabled            bool
+	RevokedAt          *time.Time
+	Revision           int64
+	MemberVersion      int64
+	MemberCount        int32
+	LastSuccessAt      *time.Time
+	LastSyncAt         *time.Time
+	LastSyncResult     string
+	SyncVersion        int64
+	LastRemovalVersion int64
 }
 
 type HarvestV2ProductSourceRegionHistory struct {
@@ -254,6 +255,7 @@ type HarvestV2RunItem struct {
 	RequestedAt        *time.Time
 	AttemptLimit       *int32
 	PriorPartial       bool
+	ResultPosition     *int64
 }
 
 type HarvestV2RunSource struct {
@@ -270,6 +272,7 @@ type HarvestV2SourceMember struct {
 	InitialVersion     int64
 	InitialContract    string
 	InitialRequestID   *uuid.UUID
+	AddedVersion       int64
 }
 
 type HarvestV2SourceRoute struct {

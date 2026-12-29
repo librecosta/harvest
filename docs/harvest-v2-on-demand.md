@@ -20,6 +20,10 @@ Steam AppID or public Web origin. Only the registered requester can access it.
   All three share the limit of 60 requests per product source per rolling
   hour, with at most 40 source keys per request. Callers cannot set a priority.
 - `GET /:provider/collection-requests/:id` returns per-source states.
+- `GET /steam/collection-progress?sources=440,620` returns the latest retained
+  initial or manual request per active AppID, kind and history mode. Shared
+  work follows the original result position. Compare each completion with
+  the consumer's committed membership version and result position.
 - `GET /:provider/collection-requests/:id/prefill` returns collected material.
 - `POST /:provider/sync` refreshes that product's own inventory.
 
@@ -52,9 +56,21 @@ delivery does not certify collection or advance an event checkpoint.
 
 ## Steam coverage
 
+Incremental Steam pages at the head include `collection_active` while
+product requests run. On a membership reset with a committed baseline,
+send `additions=1` alongside `resume` on every snapshot page. A nonzero
+`additions_since` identifies an additive merge from that member version.
+Preserve unlisted rows only in this mode. Removals, retention gaps and
+ordinary snapshots still require full replacement and retained delta replay.
+
+Initial requests obtain fresh details and prices for the new binding.
+Pending plan work is shared and only matching work gets the request's
+dispatch priority. Capacity, retries and hourly Players rules still apply.
+
 For a manual or initial request containing `steam.events`, set `history: true`
-to start or resume English and Simplified Chinese history. Center gives only
-the events Run the `backfill` execution and a 24-hour window. Other on-demand
+to start or resume English and Simplified Chinese history. Center gives
+the historical Run the `backfill` execution and a 24-hour window. Initial
+requests also start an independent recent-events Run. Other on-demand
 Runs keep two hours, except Players which always closes at the UTC hour.
 Each page uses one Work item
 and a Store request. English articles may use one additional official-feed

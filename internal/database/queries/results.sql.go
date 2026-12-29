@@ -546,6 +546,7 @@ WITH visible AS (
                 WHEN r.provider = 'web' AND r.section = 'rdap' THEN m.rdap_key
                 ELSE m.canonical_source_key END) = r.source_key
     WHERE r.provider = $6
+      AND ($7::bigint = 0 OR m.added_version > $7)
 )
 SELECT visible.source_key::text AS source_key, visible.section, visible.condition_key, visible.content_hash,
     visible.observed_at, visible.received_at, visible.egress_region, visible.position, visible.partial, c.data
@@ -563,6 +564,7 @@ type SnapshotResultsParams struct {
 	PageLimit      int32
 	SourceID       uuid.UUID
 	Provider       string
+	AdditionsSince int64
 }
 
 type SnapshotResultsRow struct {
@@ -586,6 +588,7 @@ func (q *Queries) SnapshotResults(ctx context.Context, arg SnapshotResultsParams
 		arg.PageLimit,
 		arg.SourceID,
 		arg.Provider,
+		arg.AdditionsSince,
 	)
 	if err != nil {
 		return nil, err
@@ -614,4 +617,38 @@ func (q *Queries) SnapshotResults(ctx context.Context, arg SnapshotResultsParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const steamAdditionsOnly = `-- name: SteamAdditionsOnly :one
+SELECT last_removal_version <= $1::bigint AS additions_only
+FROM harvest_v2.product_sources WHERE id=$2 AND provider='steam' AND revoked_at IS NULL
+`
+
+type SteamAdditionsOnlyParams struct {
+	PriorVersion int64
+	SourceID     uuid.UUID
+}
+
+func (q *Queries) SteamAdditionsOnly(ctx context.Context, arg SteamAdditionsOnlyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, steamAdditionsOnly, arg.PriorVersion, arg.SourceID)
+	var additions_only bool
+	err := row.Scan(&additions_only)
+	return additions_only, err
+}
+
+const steamCollectionActive = `-- name: SteamCollectionActive :one
+SELECT EXISTS (
+    SELECT FROM harvest_v2.collection_requests req
+    JOIN harvest_v2.collection_request_runs link ON link.request_id=req.id
+    JOIN harvest_v2.collection_runs r ON r.id=link.run_id
+    WHERE req.product_source_id=$1 AND req.execution IN ('initial','manual')
+      AND req.expires_at>statement_timestamp() AND r.state='running' AND r.window_end>statement_timestamp()
+)
+`
+
+func (q *Queries) SteamCollectionActive(ctx context.Context, productSourceID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, steamCollectionActive, productSourceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

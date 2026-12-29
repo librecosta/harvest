@@ -288,7 +288,7 @@ func (s *Service) replaceMembers(ctx context.Context, source q.HarvestV2ProductS
 				dns[i], rdap[i] = provider.WebDomainKeys(key)
 			}
 		}
-		added, err := db.AddSourceMembers(ctx, q.AddSourceMembersParams{SourceID: source.ID, Keys: keys, DnsKeys: dns, RdapKeys: rdap})
+		added, err := db.AddSourceMembers(ctx, q.AddSourceMembersParams{SourceID: source.ID, Keys: keys, DnsKeys: dns, RdapKeys: rdap, AddedVersion: current.MemberVersion + 1})
 		if err != nil {
 			return err
 		}
@@ -297,7 +297,7 @@ func (s *Service) replaceMembers(ctx context.Context, source q.HarvestV2ProductS
 			versionDelta = 1
 		}
 		return db.RecordProductSourceSyncSuccess(ctx, q.RecordProductSourceSyncSuccessParams{
-			ID: source.ID, MemberVersionDelta: versionDelta, MemberCount: int32(len(keys)),
+			ID: source.ID, MemberVersionDelta: versionDelta, MemberCount: int32(len(keys)), Removed: removed > 0,
 		})
 	})
 }

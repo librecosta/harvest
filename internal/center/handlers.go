@@ -200,6 +200,10 @@ func (a *api) snapshot(c fiber.Ctx) error {
 	if err != nil {
 		return reply(c, 0, nil, err)
 	}
+	if c.Params("provider") == "steam" && c.Query("additions") == "1" {
+		page, err := a.results.SteamSnapshot(c.Context(), source, c.Query("page"), c.Query("resume"), limit)
+		return reply(c, 200, page, err)
+	}
 	page, err := a.results.Snapshot(c.Context(), source, c.Params("provider"), c.Query("page"), c.Query("resume"), limit)
 	return reply(c, 200, page, err)
 }
