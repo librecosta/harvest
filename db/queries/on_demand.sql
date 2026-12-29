@@ -22,6 +22,43 @@ SELECT scopes FROM harvest_v2.collection_plans WHERE provider = $1 AND kind = $2
 -- name: CollectionRequestMember :one
 SELECT EXISTS (SELECT FROM harvest_v2.source_members WHERE product_source_id = $1 AND canonical_source_key = $2);
 
+-- name: SteamCollectionProgress :many
+-- A retry replaces only the requested kind. Keep the other unfinished and
+-- failed runs visible. A shared history page continues in the original run.
+WITH latest AS (
+    SELECT DISTINCT ON (m.canonical_source_key, r.kind, (r.execution='backfill'))
+        m.canonical_source_key, m.added_version, req.id AS request_id, r.id AS run_id,
+        r.kind, (r.execution='backfill') AS history
+    FROM harvest_v2.collection_requests req
+    JOIN harvest_v2.collection_request_runs link ON link.request_id=req.id
+    JOIN harvest_v2.collection_runs r ON r.id=link.run_id
+    JOIN harvest_v2.run_sources src ON src.run_id=r.id AND src.product_source_id=req.product_source_id
+    JOIN harvest_v2.source_members m ON m.product_source_id=req.product_source_id AND m.canonical_source_key=src.canonical_source_key
+    WHERE req.product_source_id=sqlc.arg(owner) AND req.execution IN ('manual','initial')
+      AND req.expires_at>statement_timestamp() AND r.provider='steam'
+      AND m.canonical_source_key=ANY(sqlc.arg(keys)::text[])
+    ORDER BY m.canonical_source_key, r.kind, (r.execution='backfill'), req.created_at DESC, req.id DESC
+), work AS (
+    SELECT l.*, i.state, i.reason, i.result_position, i.finished_at
+    FROM latest l JOIN harvest_v2.run_items i ON i.run_id=l.run_id
+        AND i.canonical_source_key=l.canonical_source_key AND i.shared_work_id IS NULL
+    UNION ALL
+    SELECT l.*, page.state, page.reason, page.result_position, page.finished_at
+    FROM latest l JOIN harvest_v2.run_items i ON i.run_id=l.run_id AND i.canonical_source_key=l.canonical_source_key
+    JOIN harvest_v2.run_items original ON original.id=i.shared_work_id
+    JOIN harvest_v2.run_items page ON page.run_id=original.run_id AND page.canonical_source_key=i.canonical_source_key
+        AND (page.id=original.id OR (l.kind='steam.events' AND page.scope->>'language'=i.scope->>'language'))
+)
+SELECT w.canonical_source_key, w.added_version, w.request_id, w.kind, w.history::boolean AS history,
+    CASE WHEN bool_or(w.state='leased') THEN 'running'
+         WHEN bool_or(w.state='pending') THEN 'pending'
+         WHEN bool_and(w.state='completed') THEN 'completed' ELSE 'failed' END::text AS state,
+    coalesce(max(w.reason) FILTER (WHERE w.state <> 'completed'),'')::text AS reason,
+    coalesce(max(w.result_position),0)::bigint AS result_position,
+    coalesce(max(w.finished_at), 'epoch'::timestamptz)::timestamptz AS finished_at
+FROM work w GROUP BY w.canonical_source_key,w.added_version,w.request_id,w.kind,w.history
+ORDER BY w.canonical_source_key,w.kind,w.history;
+
 -- name: CollectionRequestMembers :many
 SELECT canonical_source_key, initial_version, initial_contract, initial_request_id
 FROM harvest_v2.source_members

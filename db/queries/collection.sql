@@ -219,21 +219,24 @@ WITH eligible AS NOT MATERIALIZED (
 )
 SELECT r.id, r.provider, r.kind, r.window_start, r.window_end, promoted.id AS promoted_id
 FROM harvest_v2.collection_runs r
-LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
-    -- A prefill waiting on shared work promotes only the matching original.
-    SELECT e.id FROM eligible e
+LEFT JOIN LATERAL (
+    -- A waiting request promotes only its matching original, never the entire plan.
+    SELECT e.id, demand.execution FROM eligible e
     JOIN harvest_v2.run_items alias ON alias.shared_work_id=e.id
     JOIN harvest_v2.collection_runs demand ON demand.id=alias.run_id
     WHERE e.run_id=r.id AND e.requested_at IS NOT NULL AND alias.state='pending'
-      AND demand.execution='prefill' AND demand.state='running' AND demand.window_end>statement_timestamp()
-    ORDER BY e.requested_at, e.id LIMIT 1
-)
+      AND (demand.execution='prefill' OR (r.provider='steam' AND r.execution='scheduled'
+           AND demand.execution IN ('manual','initial') AND r.kind <> 'steam.players'))
+      AND demand.state='running' AND demand.window_end>statement_timestamp()
+    ORDER BY array_position(sqlc.arg(priority_order)::text[], demand.execution), e.requested_at, e.id LIMIT 1
+) priority ON true
+LEFT JOIN harvest_v2.run_items promoted ON promoted.id=priority.id
 WHERE r.state = 'running' AND r.window_end > statement_timestamp()
     AND (cardinality(sqlc.arg(kinds)::text[]) = 0 OR r.kind = ANY(sqlc.arg(kinds)::text[]))
     -- Keep this probe correlated so it stops at the first eligible item in this Run.
     AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id OFFSET 0))
 ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
-    array_position(sqlc.arg(priority_order)::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
+    array_position(sqlc.arg(priority_order)::text[], CASE WHEN promoted.id IS NOT NULL THEN priority.execution
         WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),
     coalesce(r.last_claim_at, r.created_at), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED;
@@ -298,6 +301,9 @@ WHERE i.id = $1 FOR UPDATE OF i;
 
 -- name: CompleteCollectionWork :execrows
 UPDATE harvest_v2.run_items i SET state = sqlc.arg(next_state)::text,
+    -- Recorded after result publication in the same transaction, including empty responses.
+    result_position = (SELECT h.position FROM harvest_v2.collection_runs r
+        JOIN harvest_v2.result_heads h USING (provider) WHERE r.id=i.run_id AND r.provider='steam'),
     finished_at = CASE WHEN sqlc.arg(next_state)::text = 'pending' THEN NULL ELSE clock_timestamp() END,
     available_at = CASE WHEN sqlc.arg(next_state)::text = 'pending'
         THEN clock_timestamp() + sqlc.arg(retry_seconds)::integer * interval '1 second' ELSE available_at END,

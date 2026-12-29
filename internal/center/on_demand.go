@@ -2,12 +2,25 @@ package center
 
 import (
 	"errors"
+	"strings"
 	"uuid"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/librecosta/harvest/internal/collection"
 	"github.com/librecosta/harvest/internal/registry"
 )
+
+func (a *api) steamCollectionProgress(c fiber.Ctx) error {
+	owner, err := a.resultSource(c)
+	if err != nil {
+		return reply(c, 0, nil, err)
+	}
+	if c.Params("provider") != "steam" || c.Query("sources") == "" {
+		return reply(c, 0, nil, errInput)
+	}
+	items, err := a.collection.SteamProgress(c.Context(), owner, strings.Split(c.Query("sources"), ","))
+	return reply(c, 200, items, err)
+}
 
 func (a *api) createCollectionRequest(c fiber.Ctx) error {
 	owner, err := a.resultSource(c)

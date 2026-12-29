@@ -315,6 +315,15 @@ func (s *Service) RequestCollection(ctx context.Context, owner uuid.UUID, provid
 			if len(selected) == 0 {
 				continue
 			}
+			if input.Execution == ExecutionInitial && input.History && kind == "steam.events" {
+				// A short head read gets the initial lane. Only the independent
+				// historical walk owns its anchors, retries and final verification.
+				recent := input
+				recent.History = false
+				if err := createRequestRun(ctx, q, owner, provider, id, recent, kind, selected, now); err != nil {
+					return err
+				}
+			}
 			if err := createRequestRun(ctx, q, owner, provider, id, input, kind, selected, now); err != nil {
 				return err
 			}
@@ -393,7 +402,9 @@ func createRequestRun(ctx context.Context, q *queries.Queries, owner uuid.UUID, 
 	if err != nil {
 		return err
 	}
-	if err := shareWork(ctx, q, run.ID, input.Refresh || execution == ExecutionBackfill, true); err != nil {
+	// Pre-registration AppDetails prices cannot be credited to a new binding.
+	refresh := input.Refresh || execution == ExecutionBackfill || input.Execution == ExecutionInitial && (kind == "steam.details" || kind == "steam.price")
+	if err := shareWork(ctx, q, run.ID, refresh, true); err != nil {
 		return err
 	}
 	if err := q.StartCollectionRun(ctx, queries.StartCollectionRunParams{
@@ -441,15 +452,9 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 			work.Scope.EgressRegion, work.Scope.EgressSet = "", "INTL"
 		}
 		if work.State == "pending" && work.Reason != "retry_delay" {
-			check := queries.CollectionRouteStatusParams{RequestClass: provider.Class(work.Kind), RequestCount: int32(provider.MaxRequestsForKind(work.Kind)), Region: work.Scope.EgressRegion, EgressSet: work.Scope.EgressSet}
-			wait, known := routes[check]
-			if !known {
-				var err error
-				wait, err = s.q.CollectionRouteStatus(ctx, check)
-				if err != nil {
-					return CollectionRequest{}, err
-				}
-				routes[check] = wait
+			wait, err := s.routeWait(ctx, routes, work.Kind, work.Scope)
+			if err != nil {
+				return CollectionRequest{}, err
 			}
 			if wait != "" {
 				work.State, work.Reason = "waiting_budget_or_node", wait
@@ -461,6 +466,18 @@ func (s *Service) GetCollectionRequest(ctx context.Context, owner uuid.UUID, pro
 	}
 	out.State = requestState(out.Items)
 	return out, nil
+}
+
+func (s *Service) routeWait(ctx context.Context, routes map[queries.CollectionRouteStatusParams]string, kind string, scope Scope) (string, error) {
+	check := queries.CollectionRouteStatusParams{RequestClass: provider.Class(kind), RequestCount: int32(provider.MaxRequestsForKind(kind)), Region: scope.EgressRegion, EgressSet: scope.EgressSet}
+	if wait, known := routes[check]; known {
+		return wait, nil
+	}
+	wait, err := s.q.CollectionRouteStatus(ctx, check)
+	if err == nil {
+		routes[check] = wait
+	}
+	return wait, err
 }
 
 func requestState(items []RequestWork) string {
@@ -523,6 +540,42 @@ func (s *Service) Prefill(ctx context.Context, owner uuid.UUID, provider string,
 }
 
 // EventHistory exposes coverage for a registered product source only.
+type SteamProgressItem struct {
+	SourceKey      string    `json:"source_key"`
+	RequestID      uuid.UUID `json:"request_id"`
+	Kind           string    `json:"kind"`
+	History        bool      `json:"history"`
+	State          string    `json:"state"`
+	Reason         string    `json:"reason,omitempty"`
+	AddedVersion   int64     `json:"added_version"`
+	ResultPosition int64     `json:"result_position"`
+	FinishedAt     time.Time `json:"finished_at"`
+}
+
+func (s *Service) SteamProgress(ctx context.Context, owner uuid.UUID, keys []string) ([]SteamProgressItem, error) {
+	if len(keys) == 0 || len(keys) > maxBatch {
+		return nil, ErrInvalid
+	}
+	rows, err := s.q.SteamCollectionProgress(ctx, queries.SteamCollectionProgressParams{Owner: owner, Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SteamProgressItem, 0, len(rows))
+	routes := make(map[queries.CollectionRouteStatusParams]string)
+	for _, r := range rows {
+		if r.State == "pending" && r.Reason == "" {
+			r.Reason, err = s.routeWait(ctx, routes, r.Kind, Scope{EgressSet: "INTL"})
+			if err != nil {
+				return nil, err
+			}
+		}
+		items = append(items, SteamProgressItem{SourceKey: r.CanonicalSourceKey, RequestID: r.RequestID, Kind: r.Kind,
+			History: r.History, State: r.State, Reason: r.Reason, AddedVersion: r.AddedVersion,
+			ResultPosition: r.ResultPosition, FinishedAt: r.FinishedAt})
+	}
+	return items, nil
+}
+
 func (s *Service) EventHistory(ctx context.Context, owner uuid.UUID, key string) (map[string]string, error) {
 	member, err := s.q.CollectionRequestMember(ctx, queries.CollectionRequestMemberParams{ProductSourceID: owner, CanonicalSourceKey: key})
 	if err != nil {

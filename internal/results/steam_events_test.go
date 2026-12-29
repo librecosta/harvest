@@ -12,10 +12,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/librecosta/harvest/internal/config"
 	"github.com/librecosta/harvest/internal/database"
+	"github.com/librecosta/harvest/internal/database/queries"
 	"github.com/librecosta/harvest/internal/provider"
 )
 
@@ -29,6 +31,70 @@ func TestSteamEventCountersKeepPriorKnownValues(t *testing.T) {
 }
 
 var eventResultsConfig = flag.String("v2-config", "", "explicit migrated disposable Harvest V2 Center YAML")
+
+func TestNativeSteamMembershipPageScope(t *testing.T) {
+	if *eventResultsConfig == "" {
+		t.Skip("requires a dedicated PostgreSQL fixture")
+	}
+	cfg, err := config.LoadV2Center(*eventResultsConfig)
+	if err != nil || cfg.Database.Host != "127.0.0.1" || !strings.HasSuffix(cfg.Database.Name, "_native_test") {
+		t.Fatal("expected isolated loopback PostgreSQL", err)
+	}
+	ctx := t.Context()
+	pool, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := uuid.NewV7()
+	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.product_sources(id,product_key,provider,endpoint,credential_ref,enabled,member_version)
+		VALUES($1,$2,'steam','http://127.0.0.1/test','fixture',true,2)`, owner, owner.String())
+	check(err)
+	_, err = pool.Exec(ctx, `INSERT INTO harvest_v2.source_members(product_source_id,canonical_source_key,added_version)
+		VALUES($1,'3000000011',1),($1,'3000000012',2)`, owner)
+	check(err)
+	_, err = pool.Exec(ctx, `WITH content AS (INSERT INTO harvest_v2.result_contents(provider,content_hash,data)
+		VALUES('steam',repeat('3',64),'{}') ON CONFLICT DO NOTHING)
+		INSERT INTO harvest_v2.current_results(provider,source_key,section,condition_key,content_hash,observed_at,received_at,egress_region,position)
+		SELECT 'steam',CASE WHEN n<=1000 THEN '3000000011' ELSE '3000000012' END,'event_article',
+		jsonb_build_object('announcement_gid',n)::text,repeat('3',64),now(),now(),'us',1 FROM generate_series(1,1051) n
+		ON CONFLICT DO NOTHING`)
+	check(err)
+	service := New(pool)
+	head, err := queries.New(pool).GetResultHead(ctx, "steam")
+	check(err)
+	resume, err := encodeCursor(cursorState{SourceID: owner, Provider: "steam", MemberVersion: 1, Position: head.Position})
+	check(err)
+	for _, scoped := range []bool{false, true} {
+		start := time.Now()
+		token, pages, total := "", 0, 0
+		for {
+			page, err := service.snapshot(ctx, owner, "steam", token, resume, MaxPageSize, scoped)
+			check(err)
+			for _, entry := range page.Entries {
+				if scoped && entry.SourceKey != "3000000012" {
+					t.Fatal("unrelated history scanned")
+				}
+			}
+			pages++
+			total += len(page.Entries)
+			token = page.NextPage
+			if token == "" {
+				break
+			}
+		}
+		t.Logf("additions=%t rows=%d pages=%d elapsed=%s", scoped, total, pages, time.Since(start))
+		if scoped && total != 51 || !scoped && total != 1051 {
+			t.Fatal("incomplete membership coverage")
+		}
+	}
+}
 
 func TestNativeSteamEventResults(t *testing.T) {
 	if *eventResultsConfig == "" {

@@ -260,6 +260,15 @@ func TestNativeV2Center(t *testing.T) {
 	cnInventory.Store(`{"app_ids":["1145360","bad-id"]}`)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
 	request("GET", deltaURL, productTokenCN, nil, &delta, 200)
+	cnInventory.Store(`{"app_ids":["1145360","1332010","434000"]}`)
+	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
+	var additions, full results.Page
+	request("GET", snapshots+"?additions=1&resume="+page.Cursor, productTokenCN, nil, &additions, 200)
+	request("GET", snapshots+"?resume="+page.Cursor, productTokenCN, nil, &full, 200)
+	if additions.AdditionsSince != page.MemberVersion || len(additions.Entries) != 1 || additions.Entries[0].SourceKey != "1145360" ||
+		len(full.Entries) != 4 || full.ResumeCursor != additions.ResumeCursor {
+		t.Fatalf("wrong Steam addition coverage: %+v / %+v", additions, full)
+	}
 	cnInventory.Store(`{"app_ids":["1145360"]}`)
 	request("POST", management+"/product-sources/sync/steam", ops, nil, nil, 204)
 	var reset struct {
@@ -282,8 +291,8 @@ func TestNativeV2Center(t *testing.T) {
 	changed.ObservedAt = now.Add(2 * time.Second)
 	write(changed)
 	var resumed, history results.Page
-	request("GET", snapshots+"?resume="+page.Cursor, productTokenCN, nil, &resumed, 200)
-	if resumed.ResumePosition != page.Position || resumed.ResumeCursor == "" || resumed.Position <= resumed.ResumePosition {
+	request("GET", snapshots+"?additions=1&resume="+page.Cursor, productTokenCN, nil, &resumed, 200)
+	if resumed.AdditionsSince != 0 || len(resumed.Entries) != 1 || resumed.ResumePosition != page.Position || resumed.ResumeCursor == "" || resumed.Position <= resumed.ResumePosition {
 		t.Fatal("missing coverage boundary")
 	}
 	request("GET", increment+"?after="+resumed.ResumeCursor, productTokenCN, nil, &history, 200)
@@ -396,6 +405,16 @@ func TestNativeV2Center(t *testing.T) {
 	}
 
 	const product = "/internal/v2/product/steam"
+	// Reusing this hour's sample must retain the original publication fence.
+	var reused collection.CollectionRequest
+	request("POST", product+"/collection-requests", productTokenINTL, collection.RequestSpec{
+		Execution: "manual", SourceKeys: []string{item.CanonicalSourceKey}, Kinds: []string{"steam.players"}, Refresh: true,
+	}, &reused, 202)
+	var shared []collection.SteamProgressItem
+	request("GET", product+"/collection-progress?sources="+item.CanonicalSourceKey, productTokenINTL, nil, &shared, 200)
+	if len(shared) != 1 || shared[0].RequestID != reused.ID || shared[0].State != "completed" || shared[0].ResultPosition != samples.Entries[0].Position {
+		t.Fatalf("shared sample lost its result position: %+v", shared)
+	}
 	keys := []string{"4010000001", "4010000002", "4010000003"}
 	collect := func(key string) {
 		t.Helper()
@@ -444,13 +463,25 @@ func TestNativeV2Center(t *testing.T) {
 	}
 	var second collection.CollectionRequest
 	request("GET", endpoint+"/"+secondID.String(), productTokenINTL, nil, &second, 200)
-	if len(second.Items) != 3 || slices.ContainsFunc(second.Items, func(w collection.RequestWork) bool { return w.SourceKey != keys[1] }) {
+	if len(second.Items) != 5 || slices.ContainsFunc(second.Items, func(w collection.RequestWork) bool { return w.SourceKey != keys[1] }) {
 		t.Fatalf("previously accepted key was replayed: %+v", second)
 	}
 	request("GET", endpoint+"/"+initial.InitialRequests[keys[0]].String(), productTokenINTL, nil, &initial, 200)
-	// The configured details plan has one scope. Backfill still requests both languages.
-	if initial.Execution != "initial" || len(initial.Items) != 3 {
+	// One details scope and two languages each for the head and the full walk.
+	if initial.Execution != "initial" || len(initial.Items) != 5 {
 		t.Fatalf("unexpected initial collection: %+v", initial)
+	}
+	var progress []collection.SteamProgressItem
+	request("GET", product+"/collection-progress?sources="+keys[0], productTokenINTL, nil, &progress, 200)
+	if len(progress) != 4 || progress[1].History || !progress[2].History || progress[0].RequestID != firstID ||
+		progress[0].Reason != "no_eligible_egress" || progress[3].Kind != "steam.players" {
+		t.Fatalf("missing independent Steam progress: %+v", progress)
+	}
+	var activeSnapshot, active results.Page
+	request("GET", snapshots, productTokenINTL, nil, &activeSnapshot, 200)
+	request("GET", increment+"?after="+activeSnapshot.Cursor, productTokenINTL, nil, &active, 200)
+	if !active.CollectionActive {
+		t.Fatal("consumer cannot follow pending work independently of Admin")
 	}
 	for _, item := range initial.Items {
 		run, err := scheduler.GetRun(ctx, item.RunID)
@@ -458,7 +489,7 @@ func TestNativeV2Center(t *testing.T) {
 			t.Fatal(err)
 		}
 		intent, window := "initial", 2*time.Hour
-		if item.Kind == "steam.events" {
+		if item.Kind == "steam.events" && run.Execution == "backfill" {
 			intent, window = "backfill", 24*time.Hour
 		}
 		if run.Execution != intent || run.WindowEnd.Sub(run.WindowStart) != window {

@@ -6,6 +6,19 @@ WHERE id = sqlc.arg(source_id) AND provider = sqlc.arg(provider)
 -- name: GetResultHead :one
 SELECT position, retained_through FROM harvest_v2.result_heads WHERE provider = $1;
 
+-- name: SteamAdditionsOnly :one
+SELECT last_removal_version <= sqlc.arg(prior_version)::bigint AS additions_only
+FROM harvest_v2.product_sources WHERE id=sqlc.arg(source_id) AND provider='steam' AND revoked_at IS NULL;
+
+-- name: SteamCollectionActive :one
+SELECT EXISTS (
+    SELECT FROM harvest_v2.collection_requests req
+    JOIN harvest_v2.collection_request_runs link ON link.request_id=req.id
+    JOIN harvest_v2.collection_runs r ON r.id=link.run_id
+    WHERE req.product_source_id=$1 AND req.execution IN ('initial','manual')
+      AND req.expires_at>statement_timestamp() AND r.state='running' AND r.window_end>statement_timestamp()
+);
+
 -- name: LockResultHead :one
 SELECT position, retained_through FROM harvest_v2.result_heads WHERE provider = $1 FOR UPDATE;
 
@@ -90,6 +103,7 @@ WITH visible AS (
                 WHEN r.provider = 'web' AND r.section = 'rdap' THEN m.rdap_key
                 ELSE m.canonical_source_key END) = r.source_key
     WHERE r.provider = sqlc.arg(provider)
+      AND (sqlc.arg(additions_since)::bigint = 0 OR m.added_version > sqlc.arg(additions_since))
 )
 SELECT visible.source_key::text AS source_key, visible.section, visible.condition_key, visible.content_hash,
     visible.observed_at, visible.received_at, visible.egress_region, visible.position, visible.partial, c.data

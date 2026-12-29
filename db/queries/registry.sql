@@ -39,8 +39,8 @@ WHERE product_source_id = sqlc.arg(source_id)
   AND NOT (canonical_source_key = ANY (sqlc.arg(keys)::text[]));
 
 -- name: AddSourceMembers :execrows
-INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, dns_key, rdap_key)
-SELECT sqlc.arg(source_id)::uuid, member.key,
+INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, added_version, dns_key, rdap_key)
+SELECT sqlc.arg(source_id)::uuid, member.key, sqlc.arg(added_version)::bigint,
     nullif((sqlc.arg(dns_keys)::text[])[member.ordinality], ''),
     nullif((sqlc.arg(rdap_keys)::text[])[member.ordinality], '')
 FROM unnest(sqlc.arg(keys)::text[]) WITH ORDINALITY AS member(key, ordinality)
@@ -51,6 +51,7 @@ WHERE (source_members.dns_key, source_members.rdap_key) IS DISTINCT FROM (EXCLUD
 -- name: RecordProductSourceSyncSuccess :exec
 UPDATE harvest_v2.product_sources
 SET member_version = member_version + sqlc.arg(member_version_delta)::bigint,
+    last_removal_version = CASE WHEN sqlc.arg(removed)::boolean THEN member_version + 1 ELSE last_removal_version END,
     member_count = sqlc.arg(member_count),
     last_sync_at = statement_timestamp(), last_success_at = statement_timestamp(),
     last_sync_result = 'ok', sync_version = sync_version + 1

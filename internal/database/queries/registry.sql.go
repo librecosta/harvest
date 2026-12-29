@@ -12,26 +12,28 @@ import (
 )
 
 const addSourceMembers = `-- name: AddSourceMembers :execrows
-INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, dns_key, rdap_key)
-SELECT $1::uuid, member.key,
-    nullif(($2::text[])[member.ordinality], ''),
-    nullif(($3::text[])[member.ordinality], '')
-FROM unnest($4::text[]) WITH ORDINALITY AS member(key, ordinality)
+INSERT INTO harvest_v2.source_members (product_source_id, canonical_source_key, added_version, dns_key, rdap_key)
+SELECT $1::uuid, member.key, $2::bigint,
+    nullif(($3::text[])[member.ordinality], ''),
+    nullif(($4::text[])[member.ordinality], '')
+FROM unnest($5::text[]) WITH ORDINALITY AS member(key, ordinality)
 ON CONFLICT (product_source_id, canonical_source_key) DO UPDATE SET
     dns_key = EXCLUDED.dns_key, rdap_key = EXCLUDED.rdap_key
 WHERE (source_members.dns_key, source_members.rdap_key) IS DISTINCT FROM (EXCLUDED.dns_key, EXCLUDED.rdap_key)
 `
 
 type AddSourceMembersParams struct {
-	SourceID uuid.UUID
-	DnsKeys  []string
-	RdapKeys []string
-	Keys     []string
+	SourceID     uuid.UUID
+	AddedVersion int64
+	DnsKeys      []string
+	RdapKeys     []string
+	Keys         []string
 }
 
 func (q *Queries) AddSourceMembers(ctx context.Context, arg AddSourceMembersParams) (int64, error) {
 	result, err := q.db.Exec(ctx, addSourceMembers,
 		arg.SourceID,
+		arg.AddedVersion,
 		arg.DnsKeys,
 		arg.RdapKeys,
 		arg.Keys,
@@ -43,7 +45,7 @@ func (q *Queries) AddSourceMembers(ctx context.Context, arg AddSourceMembersPara
 }
 
 const getProductSource = `-- name: GetProductSource :one
-SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version FROM harvest_v2.product_sources
 WHERE id = $1
 `
 
@@ -65,6 +67,7 @@ func (q *Queries) GetProductSource(ctx context.Context, id uuid.UUID) (HarvestV2
 		&i.LastSyncAt,
 		&i.LastSyncResult,
 		&i.SyncVersion,
+		&i.LastRemovalVersion,
 	)
 	return i, err
 }
@@ -72,7 +75,7 @@ func (q *Queries) GetProductSource(ctx context.Context, id uuid.UUID) (HarvestV2
 const insertProductSource = `-- name: InsertProductSource :one
 INSERT INTO harvest_v2.product_sources (id, product_key, provider, endpoint, credential_ref, enabled)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version
 `
 
 type InsertProductSourceParams struct {
@@ -109,12 +112,13 @@ func (q *Queries) InsertProductSource(ctx context.Context, arg InsertProductSour
 		&i.LastSyncAt,
 		&i.LastSyncResult,
 		&i.SyncVersion,
+		&i.LastRemovalVersion,
 	)
 	return i, err
 }
 
 const listActiveProductSources = `-- name: ListActiveProductSources :many
-SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version FROM harvest_v2.product_sources
 WHERE provider = $1 AND enabled AND revoked_at IS NULL
 ORDER BY id
 `
@@ -143,6 +147,7 @@ func (q *Queries) ListActiveProductSources(ctx context.Context, provider string)
 			&i.LastSyncAt,
 			&i.LastSyncResult,
 			&i.SyncVersion,
+			&i.LastRemovalVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -155,7 +160,7 @@ func (q *Queries) ListActiveProductSources(ctx context.Context, provider string)
 }
 
 const listProductSources = `-- name: ListProductSources :many
-SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version FROM harvest_v2.product_sources
 ORDER BY product_key, provider, id
 `
 
@@ -183,6 +188,7 @@ func (q *Queries) ListProductSources(ctx context.Context) ([]HarvestV2ProductSou
 			&i.LastSyncAt,
 			&i.LastSyncResult,
 			&i.SyncVersion,
+			&i.LastRemovalVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -195,7 +201,7 @@ func (q *Queries) ListProductSources(ctx context.Context) ([]HarvestV2ProductSou
 }
 
 const lockProductSourceForSync = `-- name: LockProductSourceForSync :one
-SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version FROM harvest_v2.product_sources
+SELECT id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version FROM harvest_v2.product_sources
 WHERE id = $1 AND enabled AND revoked_at IS NULL
 FOR UPDATE
 `
@@ -218,6 +224,7 @@ func (q *Queries) LockProductSourceForSync(ctx context.Context, id uuid.UUID) (H
 		&i.LastSyncAt,
 		&i.LastSyncResult,
 		&i.SyncVersion,
+		&i.LastRemovalVersion,
 	)
 	return i, err
 }
@@ -291,20 +298,27 @@ func (q *Queries) RecordProductSourceSyncFailure(ctx context.Context, arg Record
 const recordProductSourceSyncSuccess = `-- name: RecordProductSourceSyncSuccess :exec
 UPDATE harvest_v2.product_sources
 SET member_version = member_version + $1::bigint,
-    member_count = $2,
+    last_removal_version = CASE WHEN $2::boolean THEN member_version + 1 ELSE last_removal_version END,
+    member_count = $3,
     last_sync_at = statement_timestamp(), last_success_at = statement_timestamp(),
     last_sync_result = 'ok', sync_version = sync_version + 1
-WHERE id = $3
+WHERE id = $4
 `
 
 type RecordProductSourceSyncSuccessParams struct {
 	MemberVersionDelta int64
+	Removed            bool
 	MemberCount        int32
 	ID                 uuid.UUID
 }
 
 func (q *Queries) RecordProductSourceSyncSuccess(ctx context.Context, arg RecordProductSourceSyncSuccessParams) error {
-	_, err := q.db.Exec(ctx, recordProductSourceSyncSuccess, arg.MemberVersionDelta, arg.MemberCount, arg.ID)
+	_, err := q.db.Exec(ctx, recordProductSourceSyncSuccess,
+		arg.MemberVersionDelta,
+		arg.Removed,
+		arg.MemberCount,
+		arg.ID,
+	)
 	return err
 }
 
@@ -331,7 +345,7 @@ const revokeProductSource = `-- name: RevokeProductSource :one
 UPDATE harvest_v2.product_sources
 SET enabled = false, revoked_at = clock_timestamp(), revision = revision + 1
 WHERE id = $1 AND revision = $2 AND revoked_at IS NULL
-RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version
 `
 
 type RevokeProductSourceParams struct {
@@ -357,6 +371,7 @@ func (q *Queries) RevokeProductSource(ctx context.Context, arg RevokeProductSour
 		&i.LastSyncAt,
 		&i.LastSyncResult,
 		&i.SyncVersion,
+		&i.LastRemovalVersion,
 	)
 	return i, err
 }
@@ -365,7 +380,7 @@ const updateProductSource = `-- name: UpdateProductSource :one
 UPDATE harvest_v2.product_sources
 SET endpoint = $1, credential_ref = $2, enabled = $3, revision = revision + 1
 WHERE id = $4 AND revision = $5 AND revoked_at IS NULL
-RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version
+RETURNING id, product_key, provider, endpoint, credential_ref, enabled, revoked_at, revision, member_version, member_count, last_success_at, last_sync_at, last_sync_result, sync_version, last_removal_version
 `
 
 type UpdateProductSourceParams struct {
@@ -400,6 +415,7 @@ func (q *Queries) UpdateProductSource(ctx context.Context, arg UpdateProductSour
 		&i.LastSyncAt,
 		&i.LastSyncResult,
 		&i.SyncVersion,
+		&i.LastRemovalVersion,
 	)
 	return i, err
 }

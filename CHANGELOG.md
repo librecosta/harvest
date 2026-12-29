@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prioritize shared Steam requests, collect recent announcements separately from history and expose per-item delivery progress. Migration 00008 enables additive Steam snapshots and records result positions.
+
 - Collect Steam developer website and social links on demand. Allow one metered same-app redirect and distinguish access gates from an empty sidebar.
 
 - Resume retained deltas across membership changes, record Players response status and allow Worker startup through a previous boot lease.

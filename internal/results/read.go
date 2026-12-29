@@ -17,15 +17,17 @@ import (
 const MaxPageSize = 50
 
 type Page struct {
-	Entries         []Entry `json:"entries"`
-	MemberVersion   int64   `json:"member_version"`
-	Position        int64   `json:"position"`
-	Cursor          string  `json:"cursor"`
-	NextPage        string  `json:"next_page,omitempty"`
-	HeadPosition    int64   `json:"head_position"`
-	ResumeCursor    string  `json:"resume_cursor,omitempty"`
-	ResumePosition  int64   `json:"resume_position,omitempty"`
-	RetainedThrough int64   `json:"retained_through,omitempty"`
+	AdditionsSince   int64   `json:"additions_since,omitempty"`
+	CollectionActive bool    `json:"collection_active,omitempty"`
+	Entries          []Entry `json:"entries"`
+	MemberVersion    int64   `json:"member_version"`
+	Position         int64   `json:"position"`
+	Cursor           string  `json:"cursor"`
+	NextPage         string  `json:"next_page,omitempty"`
+	HeadPosition     int64   `json:"head_position"`
+	ResumeCursor     string  `json:"resume_cursor,omitempty"`
+	ResumePosition   int64   `json:"resume_position,omitempty"`
+	RetainedThrough  int64   `json:"retained_through,omitempty"`
 }
 
 type SnapshotRequired struct {
@@ -96,12 +98,21 @@ type cursorState struct {
 
 type snapshotCursor struct {
 	cursorState
-	Source    string `json:"source"`
-	Section   string `json:"section"`
-	Condition string `json:"condition"`
+	AdditionsSince int64  `json:"additions_since,omitempty"`
+	Source         string `json:"source"`
+	Section        string `json:"section"`
+	Condition      string `json:"condition"`
 }
 
 func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pageToken, resume string, limit int32) (Page, error) {
+	return s.snapshot(ctx, sourceID, provider, pageToken, resume, limit, false)
+}
+
+func (s *Service) SteamSnapshot(ctx context.Context, sourceID uuid.UUID, pageToken, resume string, limit int32) (Page, error) {
+	return s.snapshot(ctx, sourceID, "steam", pageToken, resume, limit, true)
+}
+
+func (s *Service) snapshot(ctx context.Context, sourceID uuid.UUID, provider, pageToken, resume string, limit int32, additions bool) (Page, error) {
 	if limit < 1 || limit > MaxPageSize {
 		return Page{}, ErrInvalid
 	}
@@ -155,6 +166,17 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 		if prior.MemberVersion > version {
 			return Page{}, ErrInvalid
 		}
+		// A retained, committed baseline needs only the newly authorized
+		// sources. Any removal or gap requires the ordinary full snapshot.
+		if additions && prior.Position >= head.RetainedThrough && prior.MemberVersion > 0 && prior.MemberVersion < version {
+			ok, err := q.SteamAdditionsOnly(ctx, queries.SteamAdditionsOnlyParams{SourceID: sourceID, PriorVersion: prior.MemberVersion})
+			if err != nil {
+				return Page{}, err
+			}
+			if ok && (pageToken == "" || cursor.AdditionsSince == prior.MemberVersion) {
+				page.AdditionsSince = prior.MemberVersion
+			}
+		}
 		prior.MemberVersion = version
 		prior.Position = max(prior.Position, head.RetainedThrough)
 		page.ResumePosition = prior.Position
@@ -164,8 +186,13 @@ func (s *Service) Snapshot(ctx context.Context, sourceID uuid.UUID, provider, pa
 			return Page{}, err
 		}
 	}
+	if pageToken != "" && cursor.AdditionsSince != page.AdditionsSince {
+		return Page{}, &SnapshotRequired{Reason: "membership_changed", RetainedThrough: head.RetainedThrough, CurrentPosition: head.Position}
+	}
+	cursor.AdditionsSince = page.AdditionsSince
 	rows, err := q.SnapshotResults(ctx, queries.SnapshotResultsParams{
-		SourceID: sourceID, Provider: provider, PageLimit: limit + 1,
+		AdditionsSince: page.AdditionsSince,
+		SourceID:       sourceID, Provider: provider, PageLimit: limit + 1,
 		AfterSource: cursor.Source, AfterSection: cursor.Section, AfterCondition: cursor.Condition,
 	})
 	if err != nil {
@@ -236,6 +263,12 @@ func (s *Service) Incremental(ctx context.Context, sourceID uuid.UUID, provider,
 		})
 	}
 	cursor.Position = page.Position
+	if provider == "steam" && page.Position == head.Position {
+		page.CollectionActive, err = q.SteamCollectionActive(ctx, sourceID)
+		if err != nil {
+			return Page{}, err
+		}
+	}
 	page.Cursor, err = encodeCursor(cursor)
 	return page, err
 }

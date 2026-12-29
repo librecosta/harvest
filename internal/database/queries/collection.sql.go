@@ -113,7 +113,7 @@ UPDATE harvest_v2.run_items i SET state = 'leased', lease_id = $1::uuid, lease_o
     lease_until = least(clock_timestamp() + $3::integer * interval '1 second', r.window_end + interval '30 seconds'),
     started_at = clock_timestamp(), reason = NULL
 FROM candidates c, harvest_v2.collection_runs r WHERE i.id = c.id AND i.run_id = r.id
-RETURNING i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.shared_work_id, i.requested_at, i.attempt_limit, i.prior_partial
+RETURNING i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.shared_work_id, i.requested_at, i.attempt_limit, i.prior_partial, i.result_position
 `
 
 type ClaimCollectionWorkParams struct {
@@ -174,6 +174,7 @@ func (q *Queries) ClaimCollectionWork(ctx context.Context, arg ClaimCollectionWo
 			&i.RequestedAt,
 			&i.AttemptLimit,
 			&i.PriorPartial,
+			&i.ResultPosition,
 		); err != nil {
 			return nil, err
 		}
@@ -383,6 +384,9 @@ func (q *Queries) CollectionSourcePage(ctx context.Context, arg CollectionSource
 
 const completeCollectionWork = `-- name: CompleteCollectionWork :execrows
 UPDATE harvest_v2.run_items i SET state = $1::text,
+    -- Recorded after result publication in the same transaction, including empty responses.
+    result_position = (SELECT h.position FROM harvest_v2.collection_runs r
+        JOIN harvest_v2.result_heads h USING (provider) WHERE r.id=i.run_id AND r.provider='steam'),
     finished_at = CASE WHEN $1::text = 'pending' THEN NULL ELSE clock_timestamp() END,
     available_at = CASE WHEN $1::text = 'pending'
         THEN clock_timestamp() + $2::integer * interval '1 second' ELSE available_at END,
@@ -871,7 +875,7 @@ func (q *Queries) LockCollectionRun(ctx context.Context, id uuid.UUID) (HarvestV
 }
 
 const lockCollectionWork = `-- name: LockCollectionWork :one
-SELECT i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.shared_work_id, i.requested_at, i.attempt_limit, i.prior_partial, r.provider, r.kind, r.window_start, r.window_end, (i.lease_until > clock_timestamp())::boolean AS lease_valid
+SELECT i.id, i.run_id, i.canonical_source_key, i.scope_key, i.scope, i.state, i.lease_id, i.lease_owner, i.lease_generation, i.lease_until, i.available_at, i.started_at, i.finished_at, i.reason, i.attempts, i.prior_success_at, i.shared_work_id, i.requested_at, i.attempt_limit, i.prior_partial, i.result_position, r.provider, r.kind, r.window_start, r.window_end, (i.lease_until > clock_timestamp())::boolean AS lease_valid
 FROM harvest_v2.run_items i JOIN harvest_v2.collection_runs r ON r.id = i.run_id
 WHERE i.id = $1 FOR UPDATE OF i
 `
@@ -897,6 +901,7 @@ type LockCollectionWorkRow struct {
 	RequestedAt        *time.Time
 	AttemptLimit       *int32
 	PriorPartial       bool
+	ResultPosition     *int64
 	Provider           string
 	Kind               string
 	WindowStart        time.Time
@@ -928,6 +933,7 @@ func (q *Queries) LockCollectionWork(ctx context.Context, id uuid.UUID) (LockCol
 		&i.RequestedAt,
 		&i.AttemptLimit,
 		&i.PriorPartial,
+		&i.ResultPosition,
 		&i.Provider,
 		&i.Kind,
 		&i.WindowStart,
@@ -1017,29 +1023,32 @@ WITH eligible AS NOT MATERIALIZED (
 )
 SELECT r.id, r.provider, r.kind, r.window_start, r.window_end, promoted.id AS promoted_id
 FROM harvest_v2.collection_runs r
-LEFT JOIN harvest_v2.run_items promoted ON promoted.id = (
-    -- A prefill waiting on shared work promotes only the matching original.
-    SELECT e.id FROM eligible e
+LEFT JOIN LATERAL (
+    -- A waiting request promotes only its matching original, never the entire plan.
+    SELECT e.id, demand.execution FROM eligible e
     JOIN harvest_v2.run_items alias ON alias.shared_work_id=e.id
     JOIN harvest_v2.collection_runs demand ON demand.id=alias.run_id
     WHERE e.run_id=r.id AND e.requested_at IS NOT NULL AND alias.state='pending'
-      AND demand.execution='prefill' AND demand.state='running' AND demand.window_end>statement_timestamp()
-    ORDER BY e.requested_at, e.id LIMIT 1
-)
+      AND (demand.execution='prefill' OR (r.provider='steam' AND r.execution='scheduled'
+           AND demand.execution IN ('manual','initial') AND r.kind <> 'steam.players'))
+      AND demand.state='running' AND demand.window_end>statement_timestamp()
+    ORDER BY array_position($1::text[], demand.execution), e.requested_at, e.id LIMIT 1
+) priority ON true
+LEFT JOIN harvest_v2.run_items promoted ON promoted.id=priority.id
 WHERE r.state = 'running' AND r.window_end > statement_timestamp()
-    AND (cardinality($1::text[]) = 0 OR r.kind = ANY($1::text[]))
+    AND (cardinality($2::text[]) = 0 OR r.kind = ANY($2::text[]))
     -- Keep this probe correlated so it stops at the first eligible item in this Run.
     AND (promoted.id IS NOT NULL OR EXISTS (SELECT FROM eligible e WHERE e.run_id=r.id OFFSET 0))
 ORDER BY (r.kind='steam.players' AND r.window_end<=statement_timestamp()+interval '2 minutes') DESC,
-    array_position($2::text[], CASE WHEN promoted.id IS NOT NULL THEN 'prefill'
+    array_position($1::text[], CASE WHEN promoted.id IS NOT NULL THEN priority.execution
         WHEN r.kind='steam.players' THEN 'sampling' ELSE r.execution END),
     coalesce(r.last_claim_at, r.created_at), r.window_end, r.id
 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
 `
 
 type PickCollectionRunParams struct {
-	Kinds         []string
 	PriorityOrder []string
+	Kinds         []string
 	RouteGroup    string
 	EgressRegions []string
 	RouteRegion   string
@@ -1059,8 +1068,8 @@ type PickCollectionRunRow struct {
 
 func (q *Queries) PickCollectionRun(ctx context.Context, arg PickCollectionRunParams) (PickCollectionRunRow, error) {
 	row := q.db.QueryRow(ctx, pickCollectionRun,
-		arg.Kinds,
 		arg.PriorityOrder,
+		arg.Kinds,
 		arg.RouteGroup,
 		arg.EgressRegions,
 		arg.RouteRegion,
