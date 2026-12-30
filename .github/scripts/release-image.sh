@@ -71,11 +71,12 @@ current_master() {
 }
 
 publish() {
+  [[ "$GITHUB_REPOSITORY" == librecosta/harvest && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || return 1
   if [[ "$GITHUB_REF" != refs/heads/master || "$GITHUB_EVENT_NAME" != push && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
     echo 'Only trusted master events can publish.' >&2
     return 1
   fi
-  if ! current_master; then
+  if [[ "$GITHUB_EVENT_NAME" == push ]] && ! current_master; then
     echo 'Superseded master run. The current release will publish its own images.'
     return
   fi
